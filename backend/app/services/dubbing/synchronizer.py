@@ -16,6 +16,7 @@ except ImportError:
 from app.core.storage import resolve_audio_file
 from app.models.project import TranscriptSegment, TranslationSegment, GeneratedAudio
 from app.services.dubbing.scheduler import TimelineScheduler
+from app.services.tts.segment_fitter import build_atempo_filter
 from app.services.video.ffmpeg import FFmpegVideoProcessor
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ class AudioSynchronizationService:
     def __init__(
         self,
         max_tempo_factor: float = 1.25,
+        conflict_max_tempo: Optional[float] = None,
         safety_margin_seconds: float = 0.05,
         min_pause_seconds: float = 0.12,
         sample_rate: int = 44100,
@@ -80,6 +82,7 @@ class AudioSynchronizationService:
         video_processor: Optional[FFmpegVideoProcessor] = None,
     ):
         self.max_tempo_factor = max_tempo_factor
+        self.conflict_max_tempo = float(conflict_max_tempo) if conflict_max_tempo is not None else None
         self.safety_margin_seconds = max(0.0, float(safety_margin_seconds))
         self.min_pause_seconds = max(0.0, float(min_pause_seconds))
         self.sample_rate = sample_rate
@@ -155,13 +158,13 @@ class AudioSynchronizationService:
     def adjust_tempo(self, input_audio: Path, output_path: Path, tempo_factor: float) -> Path:
         """Adjust speech tempo using FFmpeg's atempo filter without altering pitch."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        factor = max(0.5, min(2.0, tempo_factor))
+        factor = max(0.5, min(8.0, float(tempo_factor)))
 
         cmd = [
             self.ffmpeg_bin,
             "-y",
             "-i", str(input_audio),
-            "-filter:a", f"atempo={factor:.3f}",
+            "-filter:a", build_atempo_filter(factor),
             "-acodec", "pcm_s16le",
             "-ar", str(self.sample_rate),
             "-ac", str(self.channels),
@@ -186,7 +189,7 @@ class AudioSynchronizationService:
         to guarantee zero clicks and intact phonemes.
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        tempo = max(0.5, min(2.0, float(tempo_factor)))
+        tempo = max(0.5, min(8.0, float(tempo_factor)))
         has_tempo = abs(tempo - 1.0) > 0.01
 
         cmd = [self.ffmpeg_bin, "-y"]
@@ -197,7 +200,7 @@ class AudioSynchronizationService:
 
         filters = []
         if has_tempo:
-            filters.append(f"atempo={tempo:.3f}")
+            filters.append(build_atempo_filter(tempo))
         if apply_micro_fade:
             # 10ms smooth micro-fade at head and tail to guarantee zero clicks and intact phonemes
             filters.append("afade=t=in:ss=0:d=0.010,areverse,afade=t=in:ss=0:d=0.010,areverse")
@@ -338,6 +341,35 @@ class AudioSynchronizationService:
             final_duration = total_frames / self.sample_rate
         return final_duration
 
+    def _resolve_legacy_segment_tempo(
+        self,
+        raw_dur: float,
+        orig_dur: float,
+        avail_window: float,
+        fill_mode: str,
+        active_max_tempo: float,
+        active_conflict_tempo: float,
+    ) -> Tuple[float, float, Optional[float]]:
+        """Compute segment tempo and optional overflow seconds for legacy mode."""
+        if raw_dur <= orig_dur:
+            if fill_mode == "stretch" and orig_dur > 0.2:
+                return max(0.50, min(1.0, round(raw_dur / orig_dur, 2))), 1.0, None
+            return 1.0, 1.0, None
+        if raw_dur <= avail_window:
+            pause_left = avail_window - raw_dur
+            if pause_left < 0.2 and (raw_dur / orig_dur) > 1.1:
+                target_dur = max(orig_dur, avail_window - 0.2)
+                return min(active_max_tempo, max(1.0, round(raw_dur / target_dur, 2))), 1.0, None
+            return 1.0, 1.0, None
+
+        effective_window = max(0.05, round(avail_window - self.safety_margin_seconds, 3))
+        required_tempo = round(raw_dur / effective_window, 2)
+        if required_tempo <= active_conflict_tempo:
+            return required_tempo, required_tempo, None
+        tempo = active_conflict_tempo
+        overflow = round((raw_dur / tempo) - effective_window, 2)
+        return tempo, required_tempo, (overflow if overflow > 0.05 else None)
+
     def synchronize(
         self,
         project_id: str,
@@ -346,6 +378,7 @@ class AudioSynchronizationService:
         output_timeline_path: Path,
         strict_validation: bool = True,
         max_tempo_factor: Optional[float] = None,
+        conflict_max_tempo: Optional[float] = None,
         trim_silence: bool = False,
         pipeline_version: str = "v2.1",
         fill_mode: str = "natural",
@@ -356,7 +389,13 @@ class AudioSynchronizationService:
             raise ValueError("No speech segments provided for synchronization.")
 
         active_max_tempo = float(max_tempo_factor) if max_tempo_factor is not None else self.max_tempo_factor
-        active_max_tempo = min(1.25, max(1.0, active_max_tempo))
+        active_max_tempo = min(8.0, max(1.0, active_max_tempo))
+        resolved_conflict = float(conflict_max_tempo) if conflict_max_tempo is not None else self.conflict_max_tempo
+        active_conflict_tempo = (
+            min(8.0, max(active_max_tempo, resolved_conflict))
+            if resolved_conflict is not None
+            else active_max_tempo
+        )
         output_timeline_path.parent.mkdir(parents=True, exist_ok=True)
         work_dir = output_timeline_path.parent / f"sync_tmp_{project_id}"
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -407,6 +446,7 @@ class AudioSynchronizationService:
 
                 scheduler = TimelineScheduler(
                     max_tempo=active_max_tempo,
+                    conflict_max_tempo=active_conflict_tempo,
                     safety_margin_seconds=self.safety_margin_seconds,
                 )
                 scheduled_groups = scheduler.schedule_timeline(
@@ -414,6 +454,7 @@ class AudioSynchronizationService:
                     target_duration=target_duration,
                     max_tempo=active_max_tempo,
                     fill_mode=fill_mode,
+                    conflict_max_tempo=active_conflict_tempo,
                 )
 
                 for g in scheduled_groups:
@@ -533,64 +574,45 @@ class AudioSynchronizationService:
                         raw_dur = float(audio_rec.duration_seconds or 1.0)
 
                     # Timing strategy
-                    tempo = 1.0
-                    required_tempo = 1.0
-
-                    if raw_dur <= orig_dur:
-                        if fill_mode == "stretch" and orig_dur > 0.2:
-                            tempo = max(0.50, min(1.0, round(raw_dur / orig_dur, 2)))
-                        else:
-                            tempo = 1.0
-                        required_tempo = 1.0
-                    elif raw_dur <= avail_window:
-                        pause_left = avail_window - raw_dur
-                        if pause_left < 0.2 and (raw_dur / orig_dur) > 1.1:
-                            target_dur = max(orig_dur, avail_window - 0.2)
-                            tempo = min(active_max_tempo, max(1.0, round(raw_dur / target_dur, 2)))
-                        else:
-                            tempo = 1.0
-                        required_tempo = 1.0
-                    else:
-                        # raw_dur > avail_window: exceeds available interval
+                    tempo, required_tempo, overflow = self._resolve_legacy_segment_tempo(
+                        raw_dur=raw_dur,
+                        orig_dur=orig_dur,
+                        avail_window=avail_window,
+                        fill_mode=fill_mode,
+                        active_max_tempo=active_max_tempo,
+                        active_conflict_tempo=active_conflict_tempo,
+                    )
+                    if overflow is not None:
                         effective_window = max(0.05, round(avail_window - self.safety_margin_seconds, 3))
-                        required_tempo = round(raw_dur / effective_window, 2)
-
-                        if required_tempo <= active_max_tempo:
-                            tempo = required_tempo
-                        else:
-                            tempo = active_max_tempo
-                            adjusted_est = raw_dur / tempo
-                            overflow = round(adjusted_est - effective_window, 2)
-                            if overflow > 0.05:
-                                est_words = max(1, math.ceil(overflow / 0.35))
-                                action = (
-                                    f"Shorten the Khmer translation for Segment #{t_seg.segment_order} by approximately "
-                                    f"{est_words} word(s) (~{overflow:.1f}s), regenerate audio, and retry export."
-                                )
-                                conflicts.append(
-                                    TimingConflict(
-                                        segment_order=t_seg.segment_order,
-                                        transcript_segment_id=t_seg.id,
-                                        start_time=round(start_time, 2),
-                                        end_time=round(end_time, 2),
-                                        original_duration=round(orig_dur, 2),
-                                        khmer_duration=round(raw_dur, 2),
-                                        available_window=round(avail_window, 2),
-                                        effective_window=round(effective_window, 2),
-                                        safety_margin_seconds=round(self.safety_margin_seconds, 3),
-                                        required_tempo=required_tempo,
-                                        max_tempo_factor=active_max_tempo,
-                                        tempo_factor=tempo,
-                                        overflow_seconds=overflow,
-                                        suggested_action=action,
-                                        message=(
-                                            f"Segment #{t_seg.segment_order} ({raw_dur:.1f}s) exceeds available window "
-                                            f"({avail_window:.2f}s raw, {effective_window:.2f}s effective with {int(self.safety_margin_seconds * 1000)}ms safety margin) "
-                                            f"by {overflow:.1f}s even at {tempo}x speed. "
-                                            f"{action}"
-                                        ),
-                                    )
-                                )
+                        est_words = max(1, math.ceil(overflow / 0.35))
+                        action = (
+                            f"Shorten the Khmer translation for Segment #{t_seg.segment_order} by approximately "
+                            f"{est_words} word(s) (~{overflow:.1f}s), regenerate audio, and retry export."
+                        )
+                        conflicts.append(
+                            TimingConflict(
+                                segment_order=t_seg.segment_order,
+                                transcript_segment_id=t_seg.id,
+                                start_time=round(start_time, 2),
+                                end_time=round(end_time, 2),
+                                original_duration=round(orig_dur, 2),
+                                khmer_duration=round(raw_dur, 2),
+                                available_window=round(avail_window, 2),
+                                effective_window=round(effective_window, 2),
+                                safety_margin_seconds=round(self.safety_margin_seconds, 3),
+                                required_tempo=required_tempo,
+                                max_tempo_factor=active_conflict_tempo,
+                                tempo_factor=tempo,
+                                overflow_seconds=overflow,
+                                suggested_action=action,
+                                message=(
+                                    f"Segment #{t_seg.segment_order} ({raw_dur:.1f}s) exceeds available window "
+                                    f"({avail_window:.2f}s raw, {effective_window:.2f}s effective with {int(self.safety_margin_seconds * 1000)}ms safety margin) "
+                                    f"by {overflow:.1f}s even at {tempo}x speed. "
+                                    f"{action}"
+                                ),
+                            )
+                        )
 
                     analyzed_segments.append({
                         "idx": idx,
@@ -720,6 +742,7 @@ class AudioSynchronizationService:
         target_duration: Optional[float] = None,
         strict_validation: bool = False,
         max_tempo_factor: Optional[float] = None,
+        conflict_max_tempo: Optional[float] = None,
         trim_silence: bool = False,
         pipeline_version: str = "v2.1",
         fill_mode: str = "natural",
@@ -733,6 +756,13 @@ class AudioSynchronizationService:
             raise ValueError("No speech segments provided for timed synchronization.")
 
         active_max_tempo = float(max_tempo_factor) if max_tempo_factor is not None else self.max_tempo_factor
+        active_max_tempo = min(8.0, max(1.0, active_max_tempo))
+        resolved_conflict = float(conflict_max_tempo) if conflict_max_tempo is not None else self.conflict_max_tempo
+        active_conflict_tempo = (
+            min(8.0, max(active_max_tempo, resolved_conflict))
+            if resolved_conflict is not None
+            else active_max_tempo
+        )
         output_timeline_path.parent.mkdir(parents=True, exist_ok=True)
         work_dir = output_timeline_path.parent / f"sync_timed_{task_id}"
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -779,6 +809,7 @@ class AudioSynchronizationService:
 
                 scheduler = TimelineScheduler(
                     max_tempo=active_max_tempo,
+                    conflict_max_tempo=active_conflict_tempo,
                     safety_margin_seconds=self.safety_margin_seconds,
                 )
                 scheduled_groups = scheduler.schedule_timeline(
@@ -786,6 +817,7 @@ class AudioSynchronizationService:
                     target_duration=target_duration,
                     max_tempo=active_max_tempo,
                     fill_mode=fill_mode,
+                    conflict_max_tempo=active_conflict_tempo,
                 )
 
                 for g in scheduled_groups:
@@ -895,61 +927,44 @@ class AudioSynchronizationService:
                     if raw_dur <= 0.0:
                         raw_dur = float(seg.get("duration_seconds", 1.0))
 
-                    tempo = 1.0
-                    required_tempo = 1.0
-
-                    if raw_dur <= orig_dur:
-                        if fill_mode == "stretch" and orig_dur > 0.2:
-                            tempo = max(0.50, min(1.0, round(raw_dur / orig_dur, 2)))
-                        else:
-                            tempo = 1.0
-                        required_tempo = 1.0
-                    elif raw_dur <= avail_window:
-                        pause_left = avail_window - raw_dur
-                        if pause_left < 0.2 and (raw_dur / orig_dur) > 1.1:
-                            target_dur = max(orig_dur, avail_window - 0.2)
-                            tempo = min(active_max_tempo, max(1.0, round(raw_dur / target_dur, 2)))
-                        else:
-                            tempo = 1.0
-                        required_tempo = 1.0
-                    else:
+                    tempo, required_tempo, overflow = self._resolve_legacy_segment_tempo(
+                        raw_dur=raw_dur,
+                        orig_dur=orig_dur,
+                        avail_window=avail_window,
+                        fill_mode=fill_mode,
+                        active_max_tempo=active_max_tempo,
+                        active_conflict_tempo=active_conflict_tempo,
+                    )
+                    if overflow is not None:
                         effective_window = max(0.05, round(avail_window - self.safety_margin_seconds, 3))
-                        required_tempo = round(raw_dur / effective_window, 2)
-                        if required_tempo <= active_max_tempo:
-                            tempo = required_tempo
-                        else:
-                            tempo = active_max_tempo
-                            adjusted_est = raw_dur / tempo
-                            overflow = round(adjusted_est - effective_window, 2)
-                            if overflow > 0.05:
-                                est_words = max(1, math.ceil(overflow / 0.35))
-                                action = (
-                                    f"Shorten Segment #{seg_order} by approximately "
-                                    f"{est_words} word(s) (~{overflow:.1f}s), regenerate audio, or switch to Narration Mode."
-                                )
-                                conflicts.append(
-                                    TimingConflict(
-                                        segment_order=seg_order,
-                                        transcript_segment_id=seg_id,
-                                        start_time=round(start_time, 2),
-                                        end_time=round(end_time, 2),
-                                        original_duration=round(orig_dur, 2),
-                                        khmer_duration=round(raw_dur, 2),
-                                        available_window=round(avail_window, 2),
-                                        effective_window=round(effective_window, 2),
-                                        safety_margin_seconds=round(self.safety_margin_seconds, 3),
-                                        required_tempo=required_tempo,
-                                        max_tempo_factor=active_max_tempo,
-                                        tempo_factor=tempo,
-                                        overflow_seconds=overflow,
-                                        suggested_action=action,
-                                        message=(
-                                            f"Segment #{seg_order} ({raw_dur:.1f}s) exceeds available window "
-                                            f"({avail_window:.2f}s raw, {effective_window:.2f}s effective) "
-                                            f"by {overflow:.1f}s even at {tempo}x speed. {action}"
-                                        ),
-                                    )
-                                )
+                        est_words = max(1, math.ceil(overflow / 0.35))
+                        action = (
+                            f"Shorten Segment #{seg_order} by approximately "
+                            f"{est_words} word(s) (~{overflow:.1f}s), regenerate audio, or switch to Narration Mode."
+                        )
+                        conflicts.append(
+                            TimingConflict(
+                                segment_order=seg_order,
+                                transcript_segment_id=seg_id,
+                                start_time=round(start_time, 2),
+                                end_time=round(end_time, 2),
+                                original_duration=round(orig_dur, 2),
+                                khmer_duration=round(raw_dur, 2),
+                                available_window=round(avail_window, 2),
+                                effective_window=round(effective_window, 2),
+                                safety_margin_seconds=round(self.safety_margin_seconds, 3),
+                                required_tempo=required_tempo,
+                                max_tempo_factor=active_conflict_tempo,
+                                tempo_factor=tempo,
+                                overflow_seconds=overflow,
+                                suggested_action=action,
+                                message=(
+                                    f"Segment #{seg_order} ({raw_dur:.1f}s) exceeds available window "
+                                    f"({avail_window:.2f}s raw, {effective_window:.2f}s effective) "
+                                    f"by {overflow:.1f}s even at {tempo}x speed. {action}"
+                                ),
+                            )
+                        )
 
                     analyzed_segments.append({
                         "idx": idx,

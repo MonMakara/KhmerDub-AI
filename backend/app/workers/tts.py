@@ -339,7 +339,7 @@ def process_tts(project_id: str, job_id: str, db: Optional[Session] = None) -> N
                 optimizer = TimingOptimizerService()
                 from app.services.dubbing.duration_repair import DurationRepairService
                 DurationRepairService(optimizer=optimizer).repair_project(project_id, db, seed=project_seed)
-                opt_res = optimizer.optimize_project(project_id, db)
+                opt_res = optimizer.optimize_project(project_id, db, conflict_max_tempo=6.0)
                 logger.info(
                     "Automated timing optimization finished for %s: %d total, %d fitted, %d speed-adjusted, %d sentence-optimized, %d unresolved",
                     project_id,

@@ -431,7 +431,7 @@ def test_voxcpm_seed_parameter_forwarded_to_worker(authorized_profile: VoiceProf
     assert out_path.exists()
     assert len(captured_payloads) == 1
     assert captured_payloads[0]["seed"] == 998877
-    assert captured_payloads[0]["text"] == "សូមស្វាគមន៍"
+    assert captured_payloads[0]["text"] == "សូមស្វាគមន៍។"
 
 
 @patch("app.services.tts.voxcpm.VoxCPM2TTSProvider.is_worker_online", new=lambda self: True)
@@ -499,3 +499,85 @@ def test_multi_segment_project_seed_deterministic_derivation(db_session: Session
     db_session.query(Project).filter(Project.id == proj_id).delete()
     db_session.commit()
     shutil.rmtree(get_project_output_dir(proj_id), ignore_errors=True)
+
+
+def test_voxcpm_507_recovery_and_error_detail(authorized_profile: VoiceProfile, tmp_path: Path):
+    """Verify 507 triggers POST /release_memory?unload_model=false and propagates detailed errors."""
+    import io
+    import urllib.error
+    from app.services.tts.exceptions import TTSGenerationError
+
+    provider = VoxCPM2TTSProvider()
+    out_path = tmp_path / "retry_test.wav"
+    worker_wav = tmp_path / "worker_retry_out.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5", "-ar", "48000", "-ac", "1", str(worker_wav)],
+        capture_output=True,
+        check=True,
+    )
+
+    calls = []
+    synth_attempts = {"count": 0}
+
+    def mock_urlopen(req, *args, **kwargs):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        calls.append((req.get_method(), url))
+        if "/synthesize" in url:
+            synth_attempts["count"] += 1
+            if synth_attempts["count"] == 1:
+                raise urllib.error.HTTPError(
+                    url=url,
+                    code=507,
+                    msg="Insufficient Storage",
+                    hdrs=None,
+                    fp=io.BytesIO(b'{"detail": "initial 507"}'),
+                )
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = (
+                b'{"success": true, "duration_seconds": 1.5, "sample_rate": 48000, "generation_time_s": 1.0, "output_audio_path": "'
+                + str(worker_wav).encode("utf-8")
+                + b'", "peak_vram_gb": 5.5, "cache_hit": true}'
+            )
+            mock_resp.__enter__.return_value = mock_resp
+            mock_resp.__exit__.return_value = None
+            return mock_resp
+        if "/release_memory" in url:
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = b'{"success": true}'
+            mock_resp.__enter__.return_value = mock_resp
+            mock_resp.__exit__.return_value = None
+            return mock_resp
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    with patch.object(provider, "check_worker_health", return_value={"status": "online", "url": "http://127.0.0.1:8002"}):
+        with patch("urllib.request.urlopen", side_effect=mock_urlopen):
+            res = provider.synthesize("សួស្តី។", out_path, voice=authorized_profile.id)
+
+    assert res.duration_seconds > 0
+    assert ("POST", "http://127.0.0.1:8002/release_memory?unload_model=false") in calls
+
+    # Also verify persistent 507 bubbles the retry error detail cleanly
+    def mock_urlopen_always_507(req, *args, **kwargs):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "/release_memory" in url:
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = b'{"success": true}'
+            mock_resp.__enter__.return_value = mock_resp
+            mock_resp.__exit__.return_value = None
+            return mock_resp
+        raise urllib.error.HTTPError(
+            url=url,
+            code=507,
+            msg="Insufficient Storage",
+            hdrs=None,
+            fp=io.BytesIO(b'{"detail": "Close other GPU apps"}'),
+        )
+
+    with patch.object(provider, "check_worker_health", return_value={"status": "online", "url": "http://127.0.0.1:8002"}):
+        with patch("urllib.request.urlopen", side_effect=mock_urlopen_always_507):
+            with pytest.raises(TTSGenerationError) as exc_info:
+                provider.synthesize("សួស្តី។", out_path, voice=authorized_profile.id)
+    assert "Close other GPU apps" in str(exc_info.value)

@@ -481,25 +481,32 @@ def test_transcribe_reusing_project_transcripts(sample_video_with_audio: Path, d
 
     # 2. Transcribe using project_id with reuse_existing=True
     # whisper_provider.transcribe should NOT be called!
-    with patch("app.api.endpoints.toolkit.whisper_provider.transcribe") as mock_whisper:
-        resp = client.post(
-            "/api/toolkit/transcribe",
-            data={
-                "project_id": proj.id,
-                "tool_type": "video_to_transcript",
-                "target_format": "srt",
-                "reuse_existing": "true",
-            },
-        )
-        assert resp.status_code == 200
-        mock_whisper.assert_not_called()
+    task_id = None
+    try:
+        with patch("app.api.endpoints.toolkit.whisper_provider.transcribe") as mock_whisper:
+            resp = client.post(
+                "/api/toolkit/transcribe",
+                data={
+                    "project_id": proj.id,
+                    "tool_type": "video_to_transcript",
+                    "target_format": "srt",
+                    "reuse_existing": "true",
+                },
+            )
+            assert resp.status_code == 200
+            mock_whisper.assert_not_called()
 
-        data = resp.json()
-        assert data["status"] == "completed"
-        assert len(data["segments"]) == 2
-        assert data["segments"][0]["text"] == "Existing project line one."
-        assert data["segments"][1]["text"] == "Existing project line two."
-        assert "reused_from_project" in json.dumps(data["output_media_metadata"])
+            data = resp.json()
+            task_id = data.get("id")
+            assert data["status"] == "completed"
+            assert len(data["segments"]) == 2
+            assert data["segments"][0]["text"] == "Existing project line one."
+            assert data["segments"][1]["text"] == "Existing project line two."
+            assert "reused_from_project" in json.dumps(data["output_media_metadata"])
+    finally:
+        if task_id:
+            client.delete(f"/api/toolkit/tasks/{task_id}")
+        client.delete(f"/api/projects/{proj.id}")
 
 
 def test_transcribe_khmer_language_supported(sample_audio_wav: Path):

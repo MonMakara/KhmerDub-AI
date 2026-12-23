@@ -379,10 +379,10 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
 
       {/* Action, Search and Segmentation Control Toolbar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2">
-              <FileText className="w-5 h-5 text-emerald-600" />
+              <FileText className="w-5 h-5 text-emerald-600 shrink-0" />
               <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
                 English Transcript (Speech-to-Text)
               </h3>
@@ -392,16 +392,16 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             {/* Search */}
-            <div className="relative">
+            <div className="relative flex-1 sm:flex-initial min-w-[160px]">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search transcript..."
-                className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-44 sm:w-56"
+                className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full sm:w-48"
               />
             </div>
 

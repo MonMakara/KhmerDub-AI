@@ -496,15 +496,21 @@ def test_trimmer_to_dubbing_import(sample_media_files):
     task_id = resp.json()["id"]
 
     # Import into dubbing
-    imp_resp = client.post(
-        f"/api/toolkit/trimmer/{task_id}/import-dubbing",
-        json={"title": "Trimmed Dubbing Project"},
-    )
-    assert imp_resp.status_code == 200
-    imp_data = imp_resp.json()
-    assert imp_data["success"] is True
-    assert imp_data["project_id"] is not None
-    assert imp_data["status"] == "audio_extracted"
+    imp_data = None
+    try:
+        imp_resp = client.post(
+            f"/api/toolkit/trimmer/{task_id}/import-dubbing",
+            json={"title": "Trimmed Dubbing Project"},
+        )
+        assert imp_resp.status_code == 200
+        imp_data = imp_resp.json()
+        assert imp_data["success"] is True
+        assert imp_data["project_id"] is not None
+        assert imp_data["status"] == "audio_extracted"
+    finally:
+        if imp_data and imp_data.get("project_id"):
+            client.delete(f"/api/projects/{imp_data['project_id']}")
+        client.delete(f"/api/toolkit/tasks/{task_id}")
 
 
 def test_trimmer_to_toolkit_handoff(sample_media_files):

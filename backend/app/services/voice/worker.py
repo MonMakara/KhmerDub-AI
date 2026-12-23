@@ -23,8 +23,8 @@ import uvicorn
 from fastapi import FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, Field
 
-# Workspace and storage boundaries
-WORKSPACE_ROOT = Path("/home/mark/Documents/MyDocuments/Projects/KhmerDub-AI").resolve()
+# Workspace and storage boundaries (resolved dynamically for repository portability)
+WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
 DATA_DIR = (WORKSPACE_ROOT / "data").resolve()
 LOGS_DIR = (DATA_DIR / "logs").resolve()
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -97,6 +97,9 @@ logger = logging.getLogger("voxcpm_worker")
 MODEL_DIR = (DATA_DIR / "model_cache" / "voxcpm2").resolve()
 DEFAULT_SECRET = "khmerdub-voxcpm-internal-auth-token-2026"
 INTERNAL_SECRET = os.environ.get("VOXCPM_INTERNAL_SECRET", DEFAULT_SECRET)
+# VoxCPM2 uses ~5.30 GB allocated at rest and ~5.52 GB peak during synthesis (~0.22 GB headroom).
+MIN_INFERENCE_VRAM_GB = float(os.environ.get("VOXCPM_MIN_FREE_VRAM_GB", "0.25"))
+MAX_PROMPT_CACHE_ENTRIES = int(os.environ.get("VOXCPM_MAX_PROMPT_CACHE", "3"))
 
 # Global model state & concurrency lock
 _model = None
@@ -259,22 +262,30 @@ def verify_internal_auth(x_internal_token: Optional[str] = Header(None)):
 
 
 def get_vram_info():
-    """Retrieve GPU memory statistics."""
+    """Retrieve GPU memory statistics including PyTorch reserved-but-reusable cache."""
     if torch.cuda.is_available():
         free_b, tot_b = torch.cuda.mem_get_info(0)
+        allocated_b = torch.cuda.memory_allocated(0)
+        reserved_b = torch.cuda.memory_reserved(0)
+        py_cached_b = max(0, reserved_b - allocated_b)
+        effective_free_b = min(tot_b, free_b + py_cached_b)
         return {
             "gpu_name": torch.cuda.get_device_name(0),
             "vram_total_gb": round(tot_b / (1024**3), 3),
             "vram_free_gb": round(free_b / (1024**3), 3),
+            "vram_effective_free_gb": round(effective_free_b / (1024**3), 3),
             "vram_used_gb": round((tot_b - free_b) / (1024**3), 3),
-            "process_vram_allocated_gb": round(torch.cuda.memory_allocated(0) / (1024**3), 3),
+            "process_vram_allocated_gb": round(allocated_b / (1024**3), 3),
+            "process_vram_reserved_gb": round(reserved_b / (1024**3), 3),
         }
     return {
         "gpu_name": "N/A",
         "vram_total_gb": 0.0,
         "vram_free_gb": 0.0,
+        "vram_effective_free_gb": 0.0,
         "vram_used_gb": 0.0,
         "process_vram_allocated_gb": 0.0,
+        "process_vram_reserved_gb": 0.0,
     }
 
 
@@ -346,12 +357,48 @@ async def health_check():
         "gpu_name": vram["gpu_name"],
         "vram_total_gb": vram["vram_total_gb"],
         "vram_free_gb": vram["vram_free_gb"],
+        "vram_effective_free_gb": vram["vram_effective_free_gb"],
         "vram_used_gb": vram["vram_used_gb"],
         "process_vram_allocated_gb": vram["process_vram_allocated_gb"],
+        "process_vram_reserved_gb": vram["process_vram_reserved_gb"],
         "ram_available_gb": round(vm.available / (1024**3), 2),
         "model_loaded": _model is not None,
         "busy": _is_busy,
     }
+
+
+def _reclaim_vram_for_inference(active_cache_key: Optional[tuple] = None) -> dict:
+    """Reclaim PyTorch CUDA cache and stale prompt entries when VRAM is tight."""
+    vram = get_vram_info()
+    if vram["vram_effective_free_gb"] >= MIN_INFERENCE_VRAM_GB:
+        return vram
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    vram = get_vram_info()
+    if vram["vram_effective_free_gb"] >= MIN_INFERENCE_VRAM_GB:
+        return vram
+
+    # Evict cached prompt tensors for other speakers first, then all if still tight
+    stale_keys = [k for k in list(_prompt_cache_store.keys()) if k != active_cache_key]
+    if stale_keys:
+        for k in stale_keys:
+            _prompt_cache_store.pop(k, None)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        vram = get_vram_info()
+
+    if vram["vram_effective_free_gb"] < MIN_INFERENCE_VRAM_GB and _prompt_cache_store:
+        _prompt_cache_store.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        vram = get_vram_info()
+
+    return vram
 
 
 @app.post("/synthesize", response_model=SynthesizeResponse)
@@ -413,25 +460,24 @@ async def synthesize_khmer_speech(
     # Ensure model is ready
     model = await get_or_load_model()
 
-    # Hardware safety threshold check
-    vram_cur = get_vram_info()
-    if vram_cur["vram_free_gb"] < 0.8:
-        torch.cuda.empty_cache()
-        gc.collect()
-        vram_after = get_vram_info()
-        if vram_after["vram_free_gb"] < 0.8:
-            raise HTTPException(
-                status_code=507,
-                detail=f"GPU free VRAM too low ({vram_after['vram_free_gb']} GB < 0.8 GB). Cannot safely execute inference.",
-            )
-
-    # Single-concurrency inference execution
+    # Single-concurrency inference execution (includes VRAM threshold check & cache reclamation)
     async with _model_lock:
         _is_busy = True
         try:
-            gc.collect()
+            vram_after = _reclaim_vram_for_inference(active_cache_key=prompt_cache_key)
+            effective_free_gb = vram_after.get("vram_effective_free_gb", vram_after["vram_free_gb"])
+            if effective_free_gb < MIN_INFERENCE_VRAM_GB:
+                raise HTTPException(
+                    status_code=507,
+                    detail=(
+                        f"GPU free VRAM too low ({effective_free_gb} GB effective / "
+                        f"{vram_after['vram_free_gb']} GB driver free < {MIN_INFERENCE_VRAM_GB} GB required; "
+                        f"{vram_after['vram_used_gb']}/{vram_after['vram_total_gb']} GB in use across GPU processes). "
+                        "Close other GPU applications (e.g. Jupyter kernels, browsers, games) or switch to Edge/Google TTS."
+                    ),
+                )
+
             if torch.cuda.is_available():
-                torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
             t_gen_start = time.time()
 
@@ -449,7 +495,7 @@ async def synthesize_khmer_speech(
                         )
 
                 prompt_cache = await asyncio.to_thread(_build_cache)
-                if len(_prompt_cache_store) >= 6:
+                while len(_prompt_cache_store) >= MAX_PROMPT_CACHE_ENTRIES:
                     evict_k = next(iter(_prompt_cache_store))
                     del _prompt_cache_store[evict_k]
                 _prompt_cache_store[prompt_cache_key] = prompt_cache
@@ -465,63 +511,48 @@ async def synthesize_khmer_speech(
             )
 
             from voxcpm.core import next_and_close
+            from app.services.voice.generation import validate_generation_length
+
+            def _execute_once():
+                if payload.seed is not None:
+                    torch.manual_seed(payload.seed)
+                    if torch.cuda.is_available():
+                        torch.cuda.manual_seed(payload.seed)
+                        torch.cuda.manual_seed_all(payload.seed)
+                gen_result = model.tts_model._generate_with_prompt_cache(
+                    target_text=clean_text,
+                    prompt_cache=prompt_cache,
+                    min_len=2,
+                    max_len=2000,
+                    inference_timesteps=payload.inference_timesteps,
+                    cfg_value=payload.cfg_value,
+                    retry_badcase=True,
+                    streaming=False,
+                )
+                wav, _, generated_features = next_and_close(gen_result)
+                validate_generation_length(
+                    generated_features.shape[0],
+                    len(model.tts_model.text_tokenizer(clean_text)),
+                )
+                return wav.squeeze(0).cpu().numpy()
 
             def _run_inference():
                 with torch.inference_mode():
-                    if payload.seed is not None:
-                        torch.manual_seed(payload.seed)
-                        if torch.cuda.is_available():
-                            torch.cuda.manual_seed(payload.seed)
-                            torch.cuda.manual_seed_all(payload.seed)
                     try:
-                        gen_result = model.tts_model._generate_with_prompt_cache(
-                            target_text=clean_text,
-                            prompt_cache=prompt_cache,
-                            min_len=2,
-                            max_len=2000,
-                            inference_timesteps=payload.inference_timesteps,
-                            cfg_value=payload.cfg_value,
-                            retry_badcase=True,
-                            streaming=False,
-                        )
-                        wav, _, generated_features = next_and_close(gen_result)
-                        from app.services.voice.generation import validate_generation_length
-                        validate_generation_length(
-                            generated_features.shape[0],
-                            len(model.tts_model.text_tokenizer(clean_text)),
-                        )
-                        return wav.squeeze(0).cpu().numpy()
+                        return _execute_once()
                     except torch.cuda.OutOfMemoryError as initial_oom:
                         logger.warning(
                             "Transient CUDA OOM during VoxCPM2 generation (%s). Purging cache and attempting immediate retry...",
                             initial_oom,
                         )
+                        stale_keys = [k for k in list(_prompt_cache_store.keys()) if k != prompt_cache_key]
+                        for k in stale_keys:
+                            _prompt_cache_store.pop(k, None)
                         gc.collect()
                         if torch.cuda.is_available():
                             torch.cuda.empty_cache()
                         time.sleep(0.3)
-                        if payload.seed is not None:
-                            torch.manual_seed(payload.seed)
-                            if torch.cuda.is_available():
-                                torch.cuda.manual_seed(payload.seed)
-                                torch.cuda.manual_seed_all(payload.seed)
-                        gen_result = model.tts_model._generate_with_prompt_cache(
-                            target_text=clean_text,
-                            prompt_cache=prompt_cache,
-                            min_len=2,
-                            max_len=2000,
-                            inference_timesteps=payload.inference_timesteps,
-                            cfg_value=payload.cfg_value,
-                            retry_badcase=True,
-                            streaming=False,
-                        )
-                        wav, _, generated_features = next_and_close(gen_result)
-                        from app.services.voice.generation import validate_generation_length
-                        validate_generation_length(
-                            generated_features.shape[0],
-                            len(model.tts_model.text_tokenizer(clean_text)),
-                        )
-                        return wav.squeeze(0).cpu().numpy()
+                        return _execute_once()
 
             wav = await asyncio.to_thread(_run_inference)
             gen_time = round(time.time() - t_gen_start, 3)
@@ -564,6 +595,8 @@ async def synthesize_khmer_speech(
                 cache_hit=cache_hit,
             )
 
+        except HTTPException:
+            raise
         except torch.cuda.OutOfMemoryError as oom:
             logger.error("CUDA Out of Memory during VoxCPM2 synthesis: %s", oom)
             torch.cuda.empty_cache()
@@ -605,11 +638,17 @@ async def release_gpu_memory(
             torch.cuda.empty_cache()
 
     vram = get_vram_info()
-    logger.info("Memory released. Model loaded: %s | Free VRAM: %s GB", _model is not None, vram["vram_free_gb"])
+    logger.info(
+        "Memory released. Model loaded: %s | Driver Free VRAM: %s GB | Effective Free VRAM: %s GB",
+        _model is not None,
+        vram["vram_free_gb"],
+        vram["vram_effective_free_gb"],
+    )
     return {
         "success": True,
         "model_loaded": _model is not None,
         "vram_free_gb": vram["vram_free_gb"],
+        "vram_effective_free_gb": vram["vram_effective_free_gb"],
     }
 
 

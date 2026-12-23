@@ -1,8 +1,8 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 from sqlalchemy.orm import Session
-from app.core.timezone import get_cambodia_now_naive
+from app.core.timezone import CAMBODIA_TZ, get_cambodia_now, get_cambodia_now_naive
 
 from app.models.project import (
     Project,
@@ -30,8 +30,10 @@ def recover_interrupted_jobs(db: Session, process_start_time: Optional[datetime]
     - Only marks jobs that were left in PENDING or RUNNING status prior to this server process starting.
     - Resets the linked project status back to the last known complete milestone.
     """
-    cutoff = process_start_time or datetime.now(timezone.utc)
-    
+    cutoff = process_start_time or get_cambodia_now()
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=CAMBODIA_TZ)
+
     interrupted_jobs = (
         db.query(ProcessingJob)
         .filter(
@@ -46,14 +48,13 @@ def recover_interrupted_jobs(db: Session, process_start_time: Optional[datetime]
 
     recovered_count = 0
     for job in interrupted_jobs:
-        # Avoid touching jobs created after the current process startup
+        # Interpret naive SQLite timestamps in the same timezone as cutoff (Cambodia UTC+7 by default)
         if job.created_at and job.created_at.tzinfo is None:
-            # Handle naive datetime from SQLite
-            created_at_utc = job.created_at.replace(tzinfo=timezone.utc)
+            created_at_aware = job.created_at.replace(tzinfo=cutoff.tzinfo)
         else:
-            created_at_utc = job.created_at
+            created_at_aware = job.created_at
 
-        if created_at_utc and created_at_utc > cutoff:
+        if created_at_aware and created_at_aware > cutoff:
             continue
 
         logger.warning(

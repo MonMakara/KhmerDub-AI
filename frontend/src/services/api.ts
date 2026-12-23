@@ -565,7 +565,8 @@ export const api = {
     provider: string,
     voice: string,
     text?: string,
-    emotion_style?: string
+    emotion_style?: string,
+    language?: string
   ): Promise<Blob> {
     const res = await fetch(`${API_BASE}/tts/preview`, {
       method: 'POST',
@@ -577,6 +578,7 @@ export const api = {
         voice,
         text,
         emotion_style,
+        language,
       }),
     });
     if (!res.ok) {

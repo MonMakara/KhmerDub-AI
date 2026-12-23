@@ -108,13 +108,19 @@ def list_supported_voices(db: Optional[Any] = None, language: Optional[str] = No
                 is_authorized = False
 
             if is_authorized:
+                base_lang = (profile.language or "km").strip().lower()
+                supported_langs = [base_lang]
+                for extra_lang in ("km", "en"):
+                    if extra_lang not in supported_langs:
+                        supported_langs.append(extra_lang)
                 voices.append({
                     "provider": "voxcpm",
                     "voice": profile.id,
                     "label": f"{profile.name} (Custom Clone)",
                     "gender": profile.gender or "custom",
-                    "language": profile.language or "km",
-                    "description": f"Custom voice cloned from authorized speaker '{speaker_name}' using VoxCPM2 GPU inference",
+                    "language": base_lang,
+                    "supported_languages": supported_langs,
+                    "description": f"Multilingual custom voice cloned from authorized speaker '{speaker_name}' (Khmer & English via VoxCPM2)",
                     "sample_rate": profile.reference_audio_sample_rate or 48000,
                     "is_custom": True,
                     "profile_id": profile.id,
@@ -123,7 +129,16 @@ def list_supported_voices(db: Optional[Any] = None, language: Optional[str] = No
 
     if language:
         clean_lang = language.strip().lower()
-        voices = [v for v in voices if v.get("language", "km") == clean_lang]
+        filtered: List[Dict[str, Any]] = []
+        for v in voices:
+            v_lang = (v.get("language") or "km").strip().lower()
+            supported = v.get("supported_languages") or [v_lang]
+            if v_lang == clean_lang or clean_lang in supported:
+                entry = dict(v)
+                if entry.get("is_custom") and clean_lang in supported:
+                    entry["language"] = clean_lang
+                filtered.append(entry)
+        voices = filtered
 
     return voices
 

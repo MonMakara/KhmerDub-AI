@@ -86,6 +86,32 @@ def test_interrupted_job_recovery_future_jobs_untouched(db_session: Session):
     assert active_job.status == JobStatus.RUNNING
 
 
+def test_interrupted_job_recovery_cambodia_default_timestamps(db_session: Session):
+    """Verify jobs created with default Cambodia timestamps are recovered immediately on restart."""
+    from app.core.timezone import get_cambodia_now_naive
+    from datetime import timedelta
+
+    project = Project(title="Cambodia TZ Proj", status=ProjectStatus.TRANSCRIBING)
+    db_session.add(project)
+    db_session.commit()
+
+    # Simulate a job created 5 seconds ago in Cambodia local time (default DB value)
+    job = ProcessingJob(
+        project_id=project.id,
+        job_type="transcribe",
+        status=JobStatus.RUNNING,
+        progress_percentage=50,
+        created_at=get_cambodia_now_naive() - timedelta(seconds=5),
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    count = recover_interrupted_jobs(db_session)
+    db_session.refresh(job)
+    assert count >= 1
+    assert job.status == JobStatus.FAILED
+
+
 def test_ai_inference_guard_concurrency():
     """Verify shared AI inference guard manages slot acquisition and tracks active model."""
     assert get_active_ai_model() is None

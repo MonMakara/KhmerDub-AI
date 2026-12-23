@@ -271,6 +271,7 @@ class VoiceOptionResponse(BaseModel):
     gender: str
     description: str
     language: Optional[str] = "km"
+    supported_languages: Optional[List[str]] = None
     sample_rate: Optional[int] = 24000
     is_custom: Optional[bool] = False
     profile_id: Optional[str] = None
@@ -287,6 +288,7 @@ class VoicePreviewRequest(BaseModel):
     provider: str = "edge"
     voice: str = "km-KH-PisethNeural"
     text: Optional[str] = None
+    language: Optional[str] = None
     emotion_style: Optional[str] = None
     pitch: Optional[str] = None
     volume: Optional[str] = None

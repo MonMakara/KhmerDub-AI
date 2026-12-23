@@ -99,12 +99,14 @@ class TimingOptimizerService:
         video_processor: Optional[FFmpegVideoProcessor] = None,
         sync_service: Optional[AudioSynchronizationService] = None,
         max_tempo: float = 1.25,
+        conflict_max_tempo: Optional[float] = None,
         min_pause_seconds: float = 0.08,
         safety_margin_seconds: float = 0.05,
     ):
         self.video_processor = video_processor or FFmpegVideoProcessor()
         self.sync_service = sync_service or AudioSynchronizationService(video_processor=self.video_processor)
         self.max_tempo = float(max_tempo) if max_tempo is not None else 1.25
+        self.conflict_max_tempo = float(conflict_max_tempo) if conflict_max_tempo is not None else None
         self.min_pause_seconds = min_pause_seconds
         self.safety_margin_seconds = safety_margin_seconds
 
@@ -113,11 +115,18 @@ class TimingOptimizerService:
         project_id: str,
         db: Session,
         max_tempo: Optional[float] = None,
+        conflict_max_tempo: Optional[float] = None,
     ) -> List[SegmentTimingAnalysis]:
         """Perform deterministic conflict-aware analysis of all speech segments,
         inter-sentence pauses, required tempo adjustments, and timing budgets.
         """
         tempo_cap = float(max_tempo) if max_tempo is not None else self.max_tempo
+        raw_conflict = conflict_max_tempo if conflict_max_tempo is not None else self.conflict_max_tempo
+        conflict_cap = (
+            min(8.0, max(tempo_cap, float(raw_conflict)))
+            if raw_conflict is not None
+            else tempo_cap
+        )
         project = db.query(Project).filter(Project.id == project_id).first()
         if not project:
             raise ValueError(f"Project not found: {project_id}")
@@ -186,12 +195,14 @@ class TimingOptimizerService:
 
             scheduler = TimelineScheduler(
                 max_tempo=tempo_cap,
+                conflict_max_tempo=conflict_cap,
                 safety_margin_seconds=self.safety_margin_seconds,
             )
             scheduled_groups = scheduler.schedule_timeline(
                 raw_items,
                 target_duration=target_dur,
                 max_tempo=tempo_cap,
+                conflict_max_tempo=conflict_cap,
             )
 
             all_pieces = []
@@ -294,13 +305,13 @@ class TimingOptimizerService:
             if required_tempo <= 1.0:
                 status = "natural"
                 tempo_factor = 1.0
-            elif required_tempo <= tempo_cap:
+            elif required_tempo <= conflict_cap:
                 status = "speed_adjusted"
                 tempo_factor = required_tempo
             else:
                 status = "needs_optimization"
-                tempo_factor = tempo_cap
-                overflow = round((raw_dur / tempo_cap) - effective_window, 2)
+                tempo_factor = conflict_cap
+                overflow = round((raw_dur / conflict_cap) - effective_window, 2)
 
             analysis_items.append(
                 SegmentTimingAnalysis(
@@ -334,10 +345,19 @@ class TimingOptimizerService:
         project_id: str,
         db: Session,
         max_tempo: Optional[float] = None,
+        conflict_max_tempo: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Prepare measured variants without replacing raw audio or its duration."""
         tempo_cap = float(max_tempo) if max_tempo is not None else self.max_tempo
-        analysis = self.analyze_timeline(project_id, db, max_tempo=tempo_cap)
+        raw_conflict = conflict_max_tempo if conflict_max_tempo is not None else self.conflict_max_tempo
+        conflict_cap = (
+            min(8.0, max(tempo_cap, float(raw_conflict)))
+            if raw_conflict is not None
+            else tempo_cap
+        )
+        analysis = self.analyze_timeline(
+            project_id, db, max_tempo=tempo_cap, conflict_max_tempo=conflict_cap
+        )
         # The shared scheduler renders measured variants from immutable masters.
         # Publishing a variant over GeneratedAudio made subsequent analysis treat
         # already accelerated audio as raw and apply acceleration a second time.
@@ -358,11 +378,18 @@ class TimingOptimizerService:
         project_id: str,
         db: Session,
         max_tempo: Optional[float] = None,
+        conflict_max_tempo: Optional[float] = None,
         max_attempts_per_segment: int = 2,
         target_char_rate: float = 11.0,
     ) -> TimelineOptimizationResult:
         """Plan measured timing variants without rewriting text or raw audio."""
         tempo_cap = float(max_tempo) if max_tempo is not None else self.max_tempo
+        raw_conflict = conflict_max_tempo if conflict_max_tempo is not None else self.conflict_max_tempo
+        conflict_cap = (
+            min(8.0, max(tempo_cap, float(raw_conflict)))
+            if raw_conflict is not None
+            else tempo_cap
+        )
         project = db.query(Project).filter(Project.id == project_id).first()
         if not project:
             raise ValueError(f"Project not found: {project_id}")
@@ -370,7 +397,9 @@ class TimingOptimizerService:
         pipeline_ver = getattr(project, "pipeline_version", "v1") or "v1"
 
         # Tier 2: Analyze timeline budgets with silence gap allocation
-        analysis = self.analyze_timeline(project_id, db, max_tempo=tempo_cap)
+        analysis = self.analyze_timeline(
+            project_id, db, max_tempo=tempo_cap, conflict_max_tempo=conflict_cap
+        )
         segments_updated_count = 0
         if not analysis:
             return TimelineOptimizationResult(
@@ -389,7 +418,9 @@ class TimingOptimizerService:
         sentence_optimized_count = 0
 
         # Tier 3: Apply intelligent pitch-preserving speech acceleration
-        tempo_result = self.optimize_speech_tempo(project_id, db, max_tempo=tempo_cap)
+        tempo_result = self.optimize_speech_tempo(
+            project_id, db, max_tempo=tempo_cap, conflict_max_tempo=conflict_cap
+        )
         segments_updated_count += tempo_result.get("segments_updated", 0)
 
         if segments_updated_count > 0:
@@ -398,7 +429,9 @@ class TimingOptimizerService:
             db.commit()
 
         # Re-analyze final state
-        final_analysis = self.analyze_timeline(project_id, db, max_tempo=tempo_cap)
+        final_analysis = self.analyze_timeline(
+            project_id, db, max_tempo=tempo_cap, conflict_max_tempo=conflict_cap
+        )
 
         fitted_naturally = sum(1 for a in final_analysis if a.status == "natural")
         speed_adjusted = sum(1 for a in final_analysis if a.status == "speed_adjusted")
@@ -424,14 +457,14 @@ class TimingOptimizerService:
                 "available_window": u.available_window,
                 "effective_window": u.effective_window,
                 "required_tempo": u.required_tempo,
-                "max_tempo_factor": tempo_cap,
+                "max_tempo_factor": conflict_cap,
                 "tempo_factor": u.tempo_factor,
                 "overflow_seconds": u.overflow_seconds,
                 "suggested_action": action,
                 "message": (
                     f"Segment #{u.segment_order} ({u.raw_duration:.1f}s) exceeds available window "
                     f"({u.available_window:.2f}s raw, {u.effective_window:.2f}s effective) "
-                    f"by {u.overflow_seconds:.1f}s even at {tempo_cap}x speed. {action}"
+                    f"by {u.overflow_seconds:.1f}s even at {conflict_cap}x speed. {action}"
                 ),
             })
 

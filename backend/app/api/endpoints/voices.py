@@ -1,7 +1,6 @@
 import hashlib
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import (
@@ -17,6 +16,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.timezone import get_cambodia_now_naive
 from app.core.storage import (
     get_voice_profile_audio_path,
     delete_voice_profile_storage,
@@ -161,7 +161,7 @@ async def create_voice_profile(
         audio_meta = inspector.normalize_reference_audio(temp_file, target_path)
 
         # 6. Generate cryptographic signature hash for consent audit trail
-        consent_now = datetime.now(timezone.utc)
+        consent_now = get_cambodia_now_naive()
         sig_data = f"{clean_speaker}|{clean_authorizer}|{file_sha256}|{consent_now.isoformat()}"
         signature_hash = hashlib.sha256(sig_data.encode("utf-8")).hexdigest()
 
@@ -265,7 +265,7 @@ def update_voice_profile(
     if payload.reference_transcript is not None:
         profile.reference_transcript = payload.reference_transcript.strip() or None
 
-    profile.updated_at = datetime.now(timezone.utc)
+    profile.updated_at = get_cambodia_now_naive()
     db.commit()
     db.refresh(profile)
     logger.info(f"Updated VoiceProfile {safe_id}: name='{profile.name}'")

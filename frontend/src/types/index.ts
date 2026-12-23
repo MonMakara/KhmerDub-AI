@@ -700,6 +700,7 @@ export interface TTSVoiceOption {
   label: string;
   gender: string;
   language: string;
+  supported_languages?: string[];
   description?: string;
   sample_rate?: number;
   is_custom: boolean;

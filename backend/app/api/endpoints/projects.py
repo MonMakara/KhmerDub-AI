@@ -3333,7 +3333,8 @@ def stream_audio_segment(
 def start_dubbing_export(
     project_id: str,
     background_tasks: BackgroundTasks,
-    max_tempo: float = Query(1.25, ge=1.0, le=2.0),
+    max_tempo: float = Query(1.25, ge=1.0, le=8.0),
+    conflict_max_tempo: float = Query(6.0, ge=1.0, le=8.0),
     trim_silence: bool = Query(True),
     fill_mode: str = Query("natural"),
     overflow_policy: str = Query("allow_overlap"),
@@ -3432,6 +3433,7 @@ def start_dubbing_export(
         project_id,
         job.id,
         max_tempo_factor=max_tempo,
+        conflict_max_tempo=conflict_max_tempo,
         trim_silence=trim_silence,
         fill_mode=fill_mode,
         overflow_policy=overflow_policy,
@@ -3453,7 +3455,8 @@ def start_dubbing_export(
 @router.get("/{project_id}/export/status", response_model=ExportStatusResponse)
 def get_export_status(
     project_id: str,
-    max_tempo: float = Query(1.25, ge=1.0, le=2.0),
+    max_tempo: float = Query(1.25, ge=1.0, le=8.0),
+    conflict_max_tempo: float = Query(6.0, ge=1.0, le=8.0),
     db: Session = Depends(get_db),
 ) -> ExportStatusResponse:
     """Check export readiness, current job status, timing conflicts, and media details."""
@@ -3511,10 +3514,14 @@ def get_export_status(
         missing=missing_cnt,
     )
 
+    effective_conflict_cap = max(max_tempo, conflict_max_tempo)
+
     if pipeline_ver in ("v2", "v2.1", "v2.2", "v2.3") and project.translation_segments:
         from app.services.dubbing.timing_optimizer import TimingOptimizerService
-        optimizer = TimingOptimizerService(max_tempo=max_tempo)
-        analyses = optimizer.analyze_timeline(project_id, db, max_tempo=max_tempo)
+        optimizer = TimingOptimizerService(max_tempo=max_tempo, conflict_max_tempo=effective_conflict_cap)
+        analyses = optimizer.analyze_timeline(
+            project_id, db, max_tempo=max_tempo, conflict_max_tempo=effective_conflict_cap
+        )
 
         fitted_naturally = sum(1 for a in analyses if a.status == "natural")
         speed_adjusted = sum(1 for a in analyses if a.status == "speed_adjusted")
@@ -3532,7 +3539,7 @@ def get_export_status(
                 effective_window=u.effective_window,
                 safety_margin_seconds=optimizer.safety_margin_seconds,
                 required_tempo=u.required_tempo,
-                max_tempo_factor=max_tempo,
+                max_tempo_factor=effective_conflict_cap,
                 tempo_factor=u.tempo_factor,
                 overflow_seconds=u.overflow_seconds,
                 suggested_action=(
@@ -3542,7 +3549,7 @@ def get_export_status(
                 message=(
                     f"Segment #{u.segment_order} ({u.raw_duration:.1f}s) exceeds available window "
                     f"({u.available_window:.2f}s raw, {u.effective_window:.2f}s effective with {int(optimizer.safety_margin_seconds * 1000)}ms safety margin) "
-                    f"by {u.overflow_seconds:.1f}s even at {max_tempo}x speed."
+                    f"by {u.overflow_seconds:.1f}s even at {effective_conflict_cap}x speed."
                 ),
             )
             for u in unresolved_items
@@ -3614,8 +3621,8 @@ def get_export_status(
                     safety_margin = 0.05
                     effective_window = max(0.05, round(avail_window - safety_margin, 3))
                     required_tempo = round(raw_dur / effective_window, 2)
-                    if required_tempo > max_tempo:
-                        adjusted_est = raw_dur / max_tempo
+                    if required_tempo > effective_conflict_cap:
+                        adjusted_est = raw_dur / effective_conflict_cap
                         overflow = round(adjusted_est - effective_window, 2)
                         if overflow > 0.05:
                             est_words = max(1, math.ceil(overflow / 0.35))
@@ -3635,14 +3642,14 @@ def get_export_status(
                                     effective_window=round(effective_window, 2),
                                     safety_margin_seconds=safety_margin,
                                     required_tempo=required_tempo,
-                                    max_tempo_factor=max_tempo,
-                                    tempo_factor=max_tempo,
+                                    max_tempo_factor=effective_conflict_cap,
+                                    tempo_factor=effective_conflict_cap,
                                     overflow_seconds=overflow,
                                     suggested_action=action,
                                     message=(
                                         f"Segment #{t_seg.segment_order} ({raw_dur:.1f}s) exceeds available window "
                                         f"({avail_window:.2f}s raw, {effective_window:.2f}s effective with {int(safety_margin * 1000)}ms safety margin) "
-                                        f"by {overflow:.1f}s even at {max_tempo}x speed. "
+                                        f"by {overflow:.1f}s even at {effective_conflict_cap}x speed. "
                                         f"{action}"
                                     ),
                                 )
@@ -3672,7 +3679,8 @@ def get_export_status(
 @router.post("/{project_id}/dubbing/auto-fit", response_model=ExportStatusResponse)
 def auto_fit_project_timing(
     project_id: str,
-    max_tempo: float = Query(1.25, ge=1.0, le=2.0),
+    max_tempo: float = Query(1.25, ge=1.0, le=8.0),
+    conflict_max_tempo: float = Query(6.0, ge=1.0, le=8.0),
     db: Session = Depends(get_db),
 ) -> ExportStatusResponse:
     """Automatically shorten Khmer translations and re-synthesize speech to fit within video timestamps."""
@@ -3689,7 +3697,12 @@ def auto_fit_project_timing(
     auto_fit_service = AutoFitService()
     auto_fit_service.auto_fit_project(project_id, db, max_tempo=max_tempo)
 
-    return get_export_status(project_id=project_id, max_tempo=max_tempo, db=db)
+    return get_export_status(
+        project_id=project_id,
+        max_tempo=max_tempo,
+        conflict_max_tempo=conflict_max_tempo,
+        db=db,
+    )
 
 
 @router.api_route("/{project_id}/export/video", methods=["GET", "HEAD"])

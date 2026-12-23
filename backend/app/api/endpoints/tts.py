@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import FileResponse
@@ -58,20 +59,29 @@ def get_emotion_styles_endpoint() -> EmotionListResponse:
 
 
 @router.post("/preview")
-def preview_voice(payload: VoicePreviewRequest):
+def preview_voice(payload: VoicePreviewRequest, db: Session = Depends(get_db)):
     """Generate a short speech preview audio file for a given voice, emotion style, and text."""
     provider = (payload.provider or DEFAULT_PROVIDER).strip().lower()
     voice = (payload.voice or DEFAULT_VOICE).strip()
 
-    if not is_valid_voice_combination(provider, voice):
+    if not is_valid_voice_combination(provider, voice, db=db):
         raise HTTPException(
             status_code=400,
             detail=f"Invalid voice combination: provider='{provider}', voice='{voice}'",
         )
 
-    text = (payload.text or DEFAULT_PREVIEW_TEXT).strip()
-    if not text:
-        text = DEFAULT_PREVIEW_TEXT
+    req_lang = (payload.language or "").strip().lower()
+    if not req_lang and voice.lower().startswith("en-"):
+        req_lang = "en"
+
+    default_text = (
+        "Hello everyone. Welcome to KhmerDub AI."
+        if req_lang == "en"
+        else DEFAULT_PREVIEW_TEXT
+    )
+    text = (payload.text or default_text).strip() or default_text
+    if not req_lang:
+        req_lang = "en" if (re.search(r"[A-Za-z]", text) and not re.search(r"[\u1780-\u17ff]", text)) else "km"
 
     if len(text) > MAX_PREVIEW_TEXT_LENGTH:
         raise HTTPException(
@@ -80,7 +90,7 @@ def preview_voice(payload: VoicePreviewRequest):
         )
 
     # Hash text + voice + emotion prosody to reuse/cache preview file cleanly in temp dir
-    cache_key = f"{provider}:{voice}:{payload.emotion_style}:{payload.pitch}:{payload.rate}:{payload.volume}:{text}"
+    cache_key = f"{provider}:{voice}:{req_lang}:{payload.emotion_style}:{payload.pitch}:{payload.rate}:{payload.volume}:{text}"
     text_hash = hashlib.md5(cache_key.encode("utf-8")).hexdigest()[:12]
     temp_dir = Path(settings.TEMP_DIR)
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -102,7 +112,7 @@ def preview_voice(payload: VoicePreviewRequest):
             tts_provider.synthesize(
                 text=text,
                 output_path=preview_file,
-                language="km",
+                language=req_lang,
                 voice=voice,
                 **synth_kwargs,
             )

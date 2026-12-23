@@ -65,6 +65,10 @@ class DurationRepairService:
             segment = db.get(TranslationSegment, item.translation_segment_id)
             if not segment or segment.is_manually_edited or segment.is_outdated:
                 continue
+            # Voice cloning preserves original Khmer wording and resolves overflow via targeted tempo speedup.
+            seg_provider, _ = effective_voice(project, segment)
+            if seg_provider == "voxcpm":
+                continue
             original = segment.khmer_text
             source = item.english_text
             if not original or not source:

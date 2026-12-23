@@ -1,129 +1,191 @@
 # KhmerDub AI
 
-**KhmerDub AI** is an automated web platform that converts English videos into Khmer-dubbed videos using open-source AI transcription, machine translation, and speech synthesis.
+**KhmerDub AI** is a Dockerized web platform for **automated English-to-Khmer video dubbing**, **speaker voice cloning**, and **bilingual (Khmer & English) Text-to-Speech Studio** built with FastAPI, React, Whisper, NLLB-200 / Cloud LLMs, Microsoft Edge Neural TTS, VoxCPM2, and FFmpeg.
 
 ---
 
-## 1. Features (Version 1 Scope)
+## Key Features
 
-1. **Video Upload** *(Phase 2 Complete)*: Safe MP4 video uploads with streaming chunk processing (< 500 MB limit), FFprobe container inspection, filename sanitization, and video metadata extraction.
-2. **Audio Extraction** *(Phase 2 Complete)*: FFmpeg extraction converting video audio track to 16,000 Hz mono 16-bit PCM WAV in a non-blocking background job. Includes audio preview player and retry support.
-3. **English Transcription** *(Phase 3 Complete)*: Accurate timestamped English transcription using `faster-whisper` (CTranslate2 INT8 on CPU) with Voice Activity Detection, background execution, and inline transcript editing in the web UI.
-4. **English-to-Khmer Translation** *(Phase 4 & 4.1 Complete)*: Free, locally runnable neural machine translation using Meta's NLLB-200 (`eng_Latn` → `khm_Khmr`) with thread-safe lazy caching, natural Khmer text compaction (`KhmerTextFormatter`), terminology glossary (`KhmerGlossary`), context-aware translation, side-by-side comparative review, manual editing preservation, and single-segment retranslation.
-5. **Khmer Text-to-Speech & Voice Selection** *(Phase 5 & Phase 8 Complete)*: Multi-provider speech synthesis supporting:
-   - **Google gTTS**: Default Khmer online voice (neutral tone).
-   - **Microsoft Edge Neural Piseth**: Male voice (`km-KH-PisethNeural`), friendly and positive tone.
-   - **Microsoft Edge Neural Sreymom**: Female voice (`km-KH-SreymomNeural`), friendly and positive tone.
-   Includes interactive voice preview player, per-project voice selection persistence, audio invalidation on voice change, individual segment regeneration, and 44.1kHz audio normalization.
-6. **Audio Synchronization** *(Phase 6 Complete)*: Transcript-timed audio synchronization that aligns synthesized Khmer speech segments onto original English timestamps, standardizes audio pieces (44.1kHz stereo 16-bit PCM WAV), inserts silence padding, applies conservative tempo adjustment (max 1.25x via `atempo`), and detects timing conflicts without silent speech truncation.
-7. **Video Export** *(Phase 6 Complete)*: Clean remuxing via FFmpeg replacing the original audio with the synchronized Khmer speech track using explicit stream mapping (`-map 0:v:0 -map 1:a:0`), AAC audio, faststart MP4 container optimization for web streaming, atomic publishing, in-browser video preview player, and instant download.
-8. **Stabilization & Reliability** *(Phase 7 Complete)*: Shared AI model concurrency guard serializing Whisper and NLLB to prevent memory spikes on 16GB laptops, automated interrupted-job recovery on startup, active job deduplication, configurable 50ms timing safety margins, and 92 passing automated tests across real English video pipelines.
-9. **Flexible Multi-Provider AI Translation API** *(Phase 9 Complete)*: Cloud AI language model integration supporting Google Gemini (`gemini-2.5-flash`), OpenAI (`gpt-4o-mini`, `gpt-4o`), Anthropic Claude (`claude-3-5-sonnet`), and any Custom OpenAI-Compatible endpoint (DeepSeek, Groq, OpenRouter, Mistral, Ollama, vLLM):
-   - **Custom OpenAI-Compatible API Support**: Configure arbitrary `base_url` and custom model names with quick-fill presets for DeepSeek, Groq, OpenRouter, Mistral, and Ollama.
-   - **5 Translation Modes/Styles**: Natural Spoken Khmer, Short for Video Dubbing (fitted timing slots), Simple & Clear, Formal / Professional, and Standard.
-   - **AI Improve**: One-click context- and timing-aware translation refinement per segment.
-   - **Structured Alternatives**: Instant generation of 3 distinct translation styles (Natural, Simple, Short) with 1-click apply and automated audio invalidation.
-   - **Secure Key Storage**: Client credentials encrypted with Fernet (AES-128-CBC + HMAC-SHA256) at `/app/data/.secrets/credentials.enc`, never exposed to the browser or committed to Git.
-   - **Meta NLLB-200**: Preserved as the default free local offline translation provider.
-10. **Professional UI/UX Redesign & Modular Dubbing Studio** *(Phase 10 Complete)*:
-   - Modern Dashboard with live metrics (total, in-progress, completed, attention) and recent project quick-actions.
-   - Advanced Projects view with real-time search, status filter pills, sorting options, and Grid/Table view switcher.
-   - 5-stage tabbed Dubbing Studio (`Media`, `Transcript`, `Translation`, `Voice`, `Export`) replacing monolithic vertical scrolling.
-   - Persistent docked video preview player across all studio stages with click-to-seek timestamp navigation.
-   - Unsaved edit protection with `beforeunload` listeners and keyboard save shortcuts (`Cmd/Ctrl+Enter`).
-11. **Project Management Improvements** *(Phase 10.2 Complete)*:
-   - **Project Renaming (`PATCH /api/projects/{id}`)**: Validated in-place renaming (1-255 characters, non-empty, whitespace stripped) preserving project ID and media assets.
-   - **Two-Stage Safe Cascading Deletion (`DELETE /api/projects/{id}`)**:
-     - Active background job check returning HTTP 409 Conflict if jobs are pending or running.
-     - Stage 1: Marks project status as `deleting` to lock down subsequent operations.
-     - Stage 2: Safely deletes project files (`projects/{id}`, `uploads/{id}`, `temp/tts_{id}_*`) with strict path traversal prevention (`sanitize_project_id`, resolved parent verification), and cascade-deletes related database records.
-   - **Project Action Menu**: Three-dot dropdown menu (`ProjectActionMenu`) on project cards, table rows, and dashboard cards.
-   - **Safety Confirmation Modals**: `RenameProjectModal` and `DeleteProjectModal` requiring users to type the exact project name before permanent deletion is enabled.
-   - **Real-Time Dashboard & List Synchronization**: Instant state update without page reload.
+- **5-Stage Dubbing Studio (`Media`, `Transcript`, `Translation`, `Voice`, `Export`)**:
+  - **ASR Transcription**: Timestamped English speech recognition using `faster-whisper` (plus Khmer ASR support via fine-tuned Whisper CT2).
+  - **Flexible AI Translation**: Free offline Meta NLLB-200 (`eng_Latn` → `khm_Khmr`), or optional Cloud AI credentials (Gemini, OpenAI, Anthropic Claude, DeepSeek, Groq, OpenRouter, Mistral, Ollama) encrypted locally in `data/.secrets/credentials.enc`.
+  - **Speaker Detection & Multi-Speaker Voice Cloning**: Auto-detect speakers from uploaded videos, assign or clone distinct reference voices per speaker/segment, and speak in Khmer or English using **VoxCPM2**.
+  - **Adaptive Conflict Speedup (Zero Word-Cutting / Zero Silent Truncation)**: Normal segments remain at natural speed (`1.0x`–`1.25x`), while only overflowing segments automatically accelerate using pitch-preserving chained FFmpeg `atempo` filters to fit exact video timestamps.
+  - **Video Export, BGM Ducking & Khmer Subtitle Burn-In**: Remuxes synchronized dialogue onto MP4 with optional background music preservation, aspect ratio reframing (`9:16`, `1:1`, `16:9`), and bundled Khmer typography (`fonts/`).
+- **Standalone Media Toolkit**:
+  - **Text-to-Speech Studio**: Convert Khmer or **English** text into segmented speech and assembled `MP3` / `WAV` narration using Microsoft Edge voices or your **Custom Cloned Voices (`voxcpm`)**.
+  - **Transcript-to-Audio**: Synthesize timestamped `.srt` / `.vtt` subtitles using global or per-segment system or cloned voices.
+  - **Media Downloader, Audio/Video Converter, Whisper Transcriber, Subtitle Translator**.
+- **Voice Studio**: Register and manage custom 48 kHz reference voice profiles with cryptographic speaker consent tracking.
 
 ---
 
-## 2. Tech Stack
+## Tech Stack
 
-- **Frontend**: React 18, Vite, TypeScript, Tailwind CSS, Lucide Icons.
-- **Backend**: Python 3.11, FastAPI, Pydantic, SQLAlchemy 2.0, SQLite.
-- **Media & AI**: FFmpeg, faster-whisper, NLLB-200, gTTS, edge-tts.
-- **Infrastructure**: Docker & Docker Compose.
+- **Frontend**: React 18, Vite, TypeScript, Tailwind CSS
+- **Backend**: Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2.0, SQLite (WAL)
+- **Media & AI**: FFmpeg, `faster-whisper`, Meta `nllb-200-distilled-600M`, `edge-tts`, `VoxCPM2` (optional host GPU worker)
+- **Containerization**: Docker & Docker Compose
 
 ---
 
-## 3. Quick Start (Docker Development)
+## Installation & Quick Start
 
 ### Prerequisites
-- Ubuntu Linux (or any modern Linux / macOS / Windows with Docker)
-- Docker Engine & Docker Compose
 
-### Step 1: Clone & Configure
+- **Git**
+- **Docker Engine** & **Docker Compose v2** (`docker compose version`)
+- **Optional (only for Custom Voice Cloning / VoxCPM2)**:
+  - NVIDIA GPU (6 GB+ VRAM recommended) with CUDA drivers
+  - Conda (`Miniconda` / `Miniforge` / `Anaconda`)
+
+### Step 1: Clone the Repository
+
+```bash
+git clone https://github.com/MonMakara/KhmerDub-AI.git
+cd KhmerDub-AI
+```
+
+### Step 2: Create Local Environment File
+
 ```bash
 cp .env.example .env
 ```
 
-### Step 2: Start Containers
+> `.env` and `data/.secrets/` are excluded from Git (`.gitignore`). Default settings work out of the box without adding any API keys.
+
+### Step 3: Start the Application (Docker)
+
 ```bash
 docker compose up -d --build
 ```
 
-### Step 3: Access Services
-- **Frontend Dashboard**: [http://localhost:5173](http://localhost:5173)
+Wait ~15–30 seconds on first startup for containers to become healthy. Verify health:
+
+```bash
+docker compose ps
+curl -s http://localhost:8000/api/health
+```
+
+### Step 4: Open in Browser
+
+- **Web App**: [http://localhost:5173](http://localhost:5173)
 - **Backend API**: [http://localhost:8000](http://localhost:8000)
-- **API Documentation**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **System Health Check**: [http://localhost:8000/api/health](http://localhost:8000/api/health)
+- **Swagger API Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
 
 ---
 
-## 4. Useful Commands
+## Optional: Local GPU Voice Cloning Setup (VoxCPM2)
+
+System voices (**Microsoft Edge Neural**: Piseth/Sreymom for Khmer, Aria/Guy for English) work immediately inside Docker with no GPU needed.
+
+To enable **Custom Voice Cloning** (in both Video Dubbing and English/Khmer Text-to-Speech Studio), run the VoxCPM2 GPU worker on the host machine:
+
+1. Create the isolated Conda environment on your host:
+   ```bash
+   conda create -n voxcpm-bench python=3.11 -y
+   conda activate voxcpm-bench
+   pip install voxcpm fastapi uvicorn psutil soundfile numpy torch
+   ```
+
+2. Ensure your `.env` matches the Docker host gateway URL (already set in `.env.example`):
+   ```env
+   VOXCPM_WORKER_ENABLED=true
+   VOXCPM_WORKER_URL=http://host.docker.internal:8002
+   ```
+
+3. Start the GPU worker in a terminal:
+   ```bash
+   chmod +x scripts/run_voxcpm_worker.sh
+   ./scripts/run_voxcpm_worker.sh
+   ```
+
+4. Check **Settings → System Status** in the Web UI — **Voice Cloning Worker** will switch to **Online**, and custom cloned voices will become selectable for Khmer & English synthesis.
+
+---
+
+## Optional: Cloud AI Translation Keys
+
+All translation works offline out of the box using local **Meta NLLB-200** (`facebook/nllb-200-distilled-600M`, cached in Docker volume `khmerdub_model_cache`).
+
+To use faster/higher-quality cloud translation (**Google Gemini**, **DeepSeek**, **Groq**, **OpenRouter**, **OpenAI**, **Anthropic Claude**):
+
+1. Open [http://localhost:5173](http://localhost:5173) → **Settings → AI Translation & APIs**.
+2. Paste your API key and click **Save Credentials** & **Test Connection**.
+3. Keys are encrypted at rest inside `data/.secrets/credentials.enc` (never committed to Git).
+
+---
+
+## Development & Testing
+
+All backend and frontend verification commands run inside Docker:
 
 ```bash
-# View all container logs
-docker compose logs -f
-
-# View backend logs only
+# View container status & logs
+docker compose ps
 docker compose logs -f backend
 
-# Run backend unit and integration tests
-docker compose exec backend pytest -v
+# Run full backend pytest suite inside Docker
+docker compose exec -T backend pytest -v
 
-# Stop all containers
+# Run frontend TypeScript check and production build inside Docker
+docker compose exec -T frontend sh -c "npm run typecheck && npm run build"
+
+# Stop containers (preserves database & model cache)
 docker compose down
 ```
 
 ---
 
-## 5. Project Structure
+## Project Structure
 
-```
+```text
 KhmerDub-AI/
-├── frontend/             # React + Vite + TypeScript + Tailwind
-│   ├── src/              # Components, pages, services, types
+├── backend/
+│   ├── app/
+│   │   ├── api/            # FastAPI routes (projects, toolkit, voices, tts, settings)
+│   │   ├── core/           # Config, storage boundaries, startup job recovery
+│   │   ├── models/         # SQLAlchemy ORM models
+│   │   ├── schemas/        # Pydantic request/response contracts
+│   │   ├── services/       # Whisper ASR, NLLB/LLM translation, TTS, Dubbing & FFmpeg
+│   │   └── workers/        # Background pipeline workers
+│   ├── alembic/            # SQLite schema migrations
+│   ├── tests/              # Pytest unit & integration tests
 │   └── Dockerfile
-├── backend/              # FastAPI application & AI service layer
-│   ├── app/              # Core config, API routes, models, services
-│   ├── tests/            # Pytest test suite
-│   ├── Dockerfile
-│   └── requirements.txt
-├── data/                 # Persistent media directory
-│   ├── uploads/          # Original uploaded videos
-│   ├── outputs/          # Dubbed exported videos
-│   ├── temp/             # Temporary processing files
-│   └── projects/         # Per-project media (voice, timeline, exported video)
-├── docs/                 # Documentation (Architecture, Development, Roadmap)
-├── compose.yaml          # Docker Compose definition
-├── .env.example          # Environment variable template
-├── AGENTS.md             # AI development guidelines
+├── frontend/
+│   ├── src/                # React + Vite + TypeScript UI
+│   └── Dockerfile
+├── data/                   # Runtime media, SQLite DB, logs, encrypted keys (gitignored)
+├── fonts/                  # Bundled Khmer fonts for subtitle burn-in
+├── scripts/
+│   └── run_voxcpm_worker.sh # Portable host launcher for VoxCPM2 GPU worker
+├── docs/                   # Architecture, changelog, roadmap, development notes
+├── compose.yaml            # Docker Compose service orchestration
+├── compose.audio-cleaning.yaml # Optional Demucs BGM separation override
+├── .env.example            # Safe template environment file
+├── AGENTS.md               # Repository engineering rules
 └── README.md
 ```
 
 ---
 
-## 6. Architecture & Documentation
+## Troubleshooting
+
+- **First run takes longer**: On first transcription or offline translation, `faster-whisper` and Meta `nllb-200-distilled-600M` download weights once into the persistent Docker volume `khmerdub_model_cache`. Subsequent runs are fast.
+- **Database setup**: SQLite (`/app/data/khmerdub.db`) and required tables/folders initialize automatically when the `backend` container starts (`init_db()`). No manual migration step is needed on a fresh clone.
+- **Custom Voice Cloning shows `Offline`**: Make sure your GPU worker is running on the host via `./scripts/run_voxcpm_worker.sh` on port `8002` and `VOXCPM_WORKER_URL=http://host.docker.internal:8002` is set in `.env`. System voices (Edge Neural Khmer & English) work without the GPU worker.
+- **Audio/Demucs BGM separation image (optional)**:
+  ```bash
+  docker compose -f compose.yaml -f compose.audio-cleaning.yaml up -d --build
+  ```
+
+---
+
+## Further Documentation
 
 - [System Architecture](docs/ARCHITECTURE.md)
 - [Development Guide](docs/DEVELOPMENT.md)
 - [Project Roadmap](docs/ROADMAP.md)
 - [Changelog](docs/CHANGELOG.md)
 - [AI Agent Rules](AGENTS.md)
+

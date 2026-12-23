@@ -20,6 +20,7 @@ def process_dubbing(
     job_id: str,
     db: Optional[Session] = None,
     max_tempo_factor: Optional[float] = None,
+    conflict_max_tempo: Optional[float] = None,
     trim_silence: bool = False,
     fill_mode: str = "natural",
     overflow_policy: str = "allow_overlap",
@@ -71,6 +72,7 @@ def process_dubbing(
             on_progress=on_progress,
             strict_validation=strict_validation,
             max_tempo_factor=max_tempo_factor,
+            conflict_max_tempo=conflict_max_tempo,
             trim_silence=trim_silence,
             fill_mode=fill_mode,
             overflow_policy=overflow_policy,
@@ -90,9 +92,10 @@ def process_dubbing(
         job.status = JobStatus.COMPLETED
         # If there were timing conflicts, note them in job error_message / metadata for reference
         if pipeline_result.timing_conflicts:
+            max_cap = conflict_max_tempo or max_tempo_factor or 1.25
             conflict_summary = (
                 f"Exported successfully with {len(pipeline_result.timing_conflicts)} timing conflict(s) "
-                f"(speed adjusted up to 1.25x)."
+                f"(speed adjusted up to {max_cap:.2f}x)."
             )
             job.error_message = conflict_summary
         else:

@@ -240,18 +240,19 @@ def test_v2_3_import_coalesces_62_transcript_cues_into_dubbing_units(client: Tes
     assert create_res.status_code == 201
     project_id = create_res.json()["id"]
 
-    # 1. Simulate 62 short transcript cues (1.6s speech, 0.4s pause between cues)
+    # 1. Simulate 62 short staccato transcript cues (1.15s speech, 0.25s pause -> 3 cues per 3.95s dubbing unit)
     def format_srt_time(seconds: float) -> str:
-        hrs = int(seconds // 3600)
-        mins = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        millis = int((seconds % 1) * 1000)
+        total_ms = int(round(seconds * 1000))
+        hrs = total_ms // 3_600_000
+        mins = (total_ms % 3_600_000) // 60_000
+        secs = (total_ms % 60_000) // 1000
+        millis = total_ms % 1000
         return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
 
     srt_cues = []
     for i in range(1, 63):
-        st = (i - 1) * 2.0
-        et = st + 1.6
+        st = (i - 1) * 1.4
+        et = st + 1.15
         st_str = format_srt_time(st)
         et_str = format_srt_time(et)
         srt_cues.append(f"{i}\n{st_str} --> {et_str}\nEnglish transcript clause #{i}.")
@@ -279,8 +280,8 @@ def test_v2_3_import_coalesces_62_transcript_cues_into_dubbing_units(client: Tes
     # 3. Simulate user translating all 62 cues with an external AI and importing them
     km_cues = []
     for i in range(1, 63):
-        st = (i - 1) * 2.0
-        et = st + 1.6
+        st = (i - 1) * 1.4
+        et = st + 1.15
         st_str = format_srt_time(st)
         et_str = format_srt_time(et)
         km_cues.append(f"{i}\n{st_str} --> {et_str}\nឃ្លាភាសាខ្មែរលេខ {i}។")
@@ -305,7 +306,7 @@ def test_v2_3_import_coalesces_62_transcript_cues_into_dubbing_units(client: Tes
     assert "ឃ្លាភាសាខ្មែរលេខ 2" in first_seg["khmer_text"]
     assert "ឃ្លាភាសាខ្មែរលេខ 3" in first_seg["khmer_text"]
     assert first_seg["start_time"] == 0.0
-    assert first_seg["end_time"] > 5.0
+    assert first_seg["end_time"] > 3.5
     assert first_seg["is_manually_edited"] is False  # Because auto_fit was set to true
 
     # Check that transcript segments have dubbing_unit_id linked
@@ -333,17 +334,18 @@ def test_imported_grouped_translation_avoids_review_conflicts(client: TestClient
     project_id = create_res.json()["id"]
 
     def format_srt_time(seconds: float) -> str:
-        hrs = int(seconds // 3600)
-        mins = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        millis = int((seconds % 1) * 1000)
+        total_ms = int(round(seconds * 1000))
+        hrs = total_ms // 3_600_000
+        mins = (total_ms % 3_600_000) // 60_000
+        secs = (total_ms % 60_000) // 1000
+        millis = total_ms % 1000
         return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
 
-    # 1. Add 6 transcript cues (2 dubbing units of 3 cues each)
+    # 1. Add 6 short staccato transcript cues (2 dubbing units of 3 cues each, ~3.95s per unit)
     srt_cues = []
     for i in range(1, 7):
-        st = (i - 1) * 2.0
-        et = st + 1.6
+        st = (i - 1) * 1.4
+        et = st + 1.15
         srt_cues.append(f"{i}\n{format_srt_time(st)} --> {format_srt_time(et)}\nSentence {i}.")
 
     client.post(
@@ -354,8 +356,8 @@ def test_imported_grouped_translation_avoids_review_conflicts(client: TestClient
     # 2. Import 6 translated cues
     km_cues = []
     for i in range(1, 7):
-        st = (i - 1) * 2.0
-        et = st + 1.6
+        st = (i - 1) * 1.4
+        et = st + 1.15
         km_cues.append(f"{i}\n{format_srt_time(st)} --> {format_srt_time(et)}\nឃ្លាខ្មែរ {i}។")
 
     client.post(
@@ -371,13 +373,13 @@ def test_imported_grouped_translation_avoids_review_conflicts(client: TestClient
     db_session.add(vid)
 
     for seg in trans_segs:
-        # Each unit has a slot duration of 5.6s (e.g. 0 to 5.6s, 6.0 to 11.6s).
-        # Normal Khmer speech takes ~4.0s (which fits comfortably without overflowing).
+        # Each unit has a slot duration of 3.95s (0 to 3.95s, 4.20 to 8.15s).
+        # Normal Khmer speech takes ~3.0s (fits comfortably without overflowing).
         audio = GeneratedAudio(
             project_id=project_id,
             translation_segment_id=seg.id,
             audio_path=f"/fake/path/{seg.id}.wav",
-            duration_seconds=4.0,
+            duration_seconds=3.0,
             provider="edge",
             voice="km-KH-PisethNeural",
         )

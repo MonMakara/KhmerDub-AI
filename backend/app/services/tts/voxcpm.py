@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import shutil
 import subprocess
 import urllib.error
@@ -88,12 +89,12 @@ class VoxCPM2TTSProvider(TTSProvider):
         seed: Optional[int] = None,
         **kwargs,
     ) -> TTSAudioResult:
-        """Convert Khmer text into speech conditioned on an authorized reference voice profile.
+        """Convert Khmer or English text into speech conditioned on an authorized reference voice profile.
 
         Args:
-            text: Khmer Unicode text to synthesize.
+            text: Khmer or English text to synthesize.
             output_path: Destination path for generated audio (WAV or MP3).
-            language: Target language code (must be 'km').
+            language: Target language code ('km' or 'en').
             voice: Voice profile UUID or name of authorized speaker.
             slow: Flag (unused by diffusion model, accepted for interface compatibility).
 
@@ -111,8 +112,10 @@ class VoxCPM2TTSProvider(TTSProvider):
             raise EmptyTextError("Cannot synthesize speech from empty text.")
 
         # Ensure proper sentence terminal for natural breathing pause & vocal release
-        if not clean_text.endswith(("។", "!", "?", "...", ":")):
-            clean_text += "។"
+        if not clean_text.endswith((".", "។", "៕", "!", "?", "...", ":")):
+            has_khmer = bool(re.search(r"[\u1780-\u17ff]", clean_text))
+            target_lang = (language or "").strip().lower()
+            clean_text += "។" if (has_khmer or (target_lang.startswith("km") and not re.search(r"[A-Za-z]", clean_text))) else "."
 
         if not voice or voice.strip().lower() == "default":
             raise VoiceNotSupportedError(
@@ -236,10 +239,10 @@ class VoxCPM2TTSProvider(TTSProvider):
                 )
                 try:
                     rel_req = urllib.request.Request(
-                        f"{active_worker_url}/release_memory",
-                        data=json.dumps({"unload_model": False}).encode("utf-8"),
+                        f"{active_worker_url}/release_memory?unload_model=false",
+                        data=b"",
+                        method="POST",
                         headers={
-                            "Content-Type": "application/json",
                             "X-Internal-Token": self.internal_secret,
                         },
                     )
@@ -250,6 +253,14 @@ class VoxCPM2TTSProvider(TTSProvider):
                     with urllib.request.urlopen(req, timeout=self.timeout_seconds) as retry_resp:
                         resp_data = json.loads(retry_resp.read().decode("utf-8"))
                         logger.info("Automatic retry succeeded after worker memory purge.")
+                except urllib.error.HTTPError as retry_http_err:
+                    try:
+                        retry_body = json.loads(retry_http_err.read().decode("utf-8"))
+                        detail = retry_body.get("detail", detail)
+                    except Exception:
+                        pass
+                    logger.error("Automatic retry after worker memory purge also failed (HTTP %d): %s", retry_http_err.code, detail)
+                    raise TTSGenerationError(f"VoxCPM2 resource limitation: {detail}")
                 except Exception as retry_err:
                     logger.error("Automatic retry after worker memory purge also failed: %s", retry_err)
                     raise TTSGenerationError(f"VoxCPM2 resource limitation: {detail}")

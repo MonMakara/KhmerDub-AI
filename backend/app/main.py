@@ -1,9 +1,9 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.timezone import get_cambodia_now
 from app.core.recovery import (
     recover_interrupted_jobs,
     recover_interrupted_deletions,
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    startup_time = datetime.now(timezone.utc)
+    startup_time = get_cambodia_now()
     # Startup: Ensure directories and database tables exist
     init_db()
 

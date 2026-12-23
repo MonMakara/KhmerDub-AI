@@ -19,6 +19,34 @@ from app.services.storage_manager import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_storage_dirs(tmp_path: Path, monkeypatch):
+    """Redirect storage paths to tmp_path so storage tests never touch real user files."""
+    data_dir = tmp_path / "data"
+    uploads_dir = data_dir / "uploads"
+    outputs_dir = data_dir / "outputs"
+    temp_dir = data_dir / "temp"
+    for sub in (
+        "projects",
+        "toolkit",
+        "model_cache",
+        "voice_profiles",
+        "logs",
+        "uploads",
+        "outputs",
+        "temp/tts_raw_cache",
+        "temp/tts_previews",
+        "temp/voxcpm_worker",
+    ):
+        (data_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(settings, "DATA_DIR", data_dir)
+    monkeypatch.setattr(settings, "UPLOADS_DIR", uploads_dir)
+    monkeypatch.setattr(settings, "OUTPUTS_DIR", outputs_dir)
+    monkeypatch.setattr(settings, "TEMP_DIR", temp_dir)
+    return data_dir
+
+
 def test_format_bytes():
     assert format_bytes(0) == "0 B"
     assert format_bytes(-5) == "0 B"
@@ -149,9 +177,7 @@ def test_clean_storage_vacuum_db(db_session: Session):
     assert res.details["vacuum_db"]["vacuum_executed"] is True
 
 
-def test_api_storage_endpoints():
-    client = TestClient(app)
-
+def test_api_storage_endpoints(client: TestClient):
     # 1. GET /api/system/storage
     resp = client.get("/api/system/storage")
     assert resp.status_code == 200

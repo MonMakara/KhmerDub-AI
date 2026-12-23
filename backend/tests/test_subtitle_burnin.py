@@ -205,8 +205,18 @@ def test_export_with_burned_subtitles_and_9_16_vertical_reframe(tmp_path: Path):
             assert int(s["height"]) == 1920
 
 
-def test_pipeline_run_with_burn_subtitles_bilingual(db_session: Session, tmp_path: Path):
+def test_pipeline_run_with_burn_subtitles_bilingual(db_session: Session, tmp_path: Path, monkeypatch):
     """Integration test: pipeline end-to-end execution with bilingual subtitle burn-in."""
+    from app.core.config import settings
+
+    data_dir = tmp_path / "data"
+    for sub in ("projects", "uploads", "outputs", "temp"):
+        (data_dir / sub).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "DATA_DIR", data_dir)
+    monkeypatch.setattr(settings, "UPLOADS_DIR", data_dir / "uploads")
+    monkeypatch.setattr(settings, "OUTPUTS_DIR", data_dir / "outputs")
+    monkeypatch.setattr(settings, "TEMP_DIR", data_dir / "temp")
+
     proj = Project(
         id="proj_burnin_pipeline_test",
         title="Bilingual Subtitle Test",

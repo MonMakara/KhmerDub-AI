@@ -322,8 +322,8 @@ const CLI_COMMANDS: CliCommandItem[] = [
     id: 'voice-worker-python',
     category: 'voice',
     title: 'Start Voice Worker via Direct Conda Python',
-    description: 'Direct Python invocation with PYTHONPATH in the miniforge voxcpm-bench environment.',
-    command: 'cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && PYTHONPATH=backend /home/mark/miniforge3/envs/voxcpm-bench/bin/python backend/app/services/voice/worker.py',
+    description: 'Direct Python invocation with PYTHONPATH in the voxcpm-bench Conda environment.',
+    command: 'PYTHONPATH=backend conda run -n voxcpm-bench python backend/app/services/voice/worker.py',
   },
   {
     id: 'backend-health',

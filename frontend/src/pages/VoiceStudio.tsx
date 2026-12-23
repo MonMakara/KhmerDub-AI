@@ -118,10 +118,15 @@ export const VoiceStudio: React.FC = () => {
         setPlayingProfileId(null);
       }
 
+      const isEnglish = voice.language === 'en';
       const blob = await api.previewVoice(
         voice.provider,
         voice.voice,
-        'សួស្តីអ្នកទាំងអស់គ្នា។ សូមស្វាគមន៍មកកាន់ KhmerDub AI។'
+        isEnglish
+          ? 'Hello everyone. Welcome to KhmerDub AI.'
+          : 'សួស្តីអ្នកទាំងអស់គ្នា។ សូមស្វាគមន៍មកកាន់ KhmerDub AI។',
+        undefined,
+        voice.language
       );
       const url = URL.createObjectURL(blob);
 

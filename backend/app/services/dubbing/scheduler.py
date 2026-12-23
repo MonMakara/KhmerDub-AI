@@ -65,6 +65,7 @@ class TimelineScheduler:
     def __init__(
         self,
         max_tempo: float = 1.25,
+        conflict_max_tempo: Optional[float] = None,
         min_pause_seconds: float = 0.08,
         safety_margin_seconds: float = 0.05,
         max_lead_borrow_seconds: float = 0.50,
@@ -74,6 +75,7 @@ class TimelineScheduler:
         speech_guard: Optional[Any] = None,
     ):
         self.max_tempo = max_tempo
+        self.conflict_max_tempo = conflict_max_tempo
         self.min_pause_seconds = min_pause_seconds
         self.safety_margin_seconds = safety_margin_seconds
         self.max_lead_borrow_seconds = max_lead_borrow_seconds
@@ -120,12 +122,211 @@ class TimelineScheduler:
             raise ValueError(f"Processed speech has no measurable duration: {destination}")
         return destination, measured
 
+    def _simulate_group_pieces(
+        self,
+        g_items: List[Dict[str, Any]],
+        g_limit: float,
+        g_deadline: float,
+        actual_g_start: float,
+        group_lead_borrow: float,
+        initial_overflow: float,
+        tempos: Dict[int, float],
+        use_trim: Dict[int, bool],
+        max_refit_tempo: float,
+        allow_within_cap_refit: bool = True,
+    ) -> Tuple[List[ScheduledPiece], float, float]:
+        """Simulate measured piece placement for one phrase group."""
+        p_min = self.min_pause_seconds
+        margin = self.safety_margin_seconds
+        k = len(g_items)
+        pieces: List[ScheduledPiece] = []
+        t_sim = actual_g_start
+        g_overflow = initial_overflow
+
+        for s_idx, it in enumerate(g_items):
+            ord_id = int(it.get("segment_order", s_idx + 1))
+            raw = float(it.get("raw_duration", 0.0))
+            trimmed = float(it.get("trimmed_duration", raw))
+            trim_active = use_trim[ord_id]
+            active_dur = trimmed if trim_active else raw
+            orig = float(it.get("orig_duration", 0.1))
+            spd = tempos[ord_id]
+            dur = round((active_dur / spd) if spd > 0 else 0.0, 3)
+
+            variant_path, measured_duration = self._measure_variant(it, spd, trim_active)
+            if measured_duration is not None:
+                dur = measured_duration
+
+            st = round(max(it["start_time"] - group_lead_borrow, t_sim if s_idx == 0 else (t_sim + p_min)) * 44100) / 44100
+            local_limit = float(g_items[s_idx + 1]["start_time"]) if s_idx < k - 1 else g_limit
+            actual_window = max(0.05, local_limit - margin - st)
+            if allow_within_cap_refit and dur > actual_window + 0.05 and 1.0 < spd < max_refit_tempo:
+                # Hypothetical leading slack is unavailable when the previous
+                # measured take occupies it. Fit the actual allocated window.
+                spd = min(max_refit_tempo, max(spd, math.ceil(active_dur / actual_window * 100) / 100))
+                tempos[ord_id] = spd
+                variant_path, measured_duration = self._measure_variant(it, spd, trim_active)
+                dur = measured_duration if measured_duration is not None else active_dur / spd
+            end_t = st + dur
+            t_sim = end_t
+
+            local_avail = round(max(0.1, local_limit - float(it["start_time"])), 2)
+            local_eff = max(0.05, round(local_avail - margin, 2))
+            item_req = round(active_dur / local_eff, 2) if local_eff > 0 else 1.0
+
+            is_outdated = bool(it.get("is_outdated", False))
+            is_missing = bool(it.get("is_missing", False)) or (raw <= 0.0)
+
+            is_overflowing_item = False
+            item_overflow = 0.0
+            if not is_outdated and not is_missing:
+                item_excess = max(0.0, end_t - (local_limit - margin))
+                if item_excess > 0.05:
+                    is_overflowing_item = True
+                    item_overflow = round(item_excess, 2)
+                elif g_overflow > 0.05 and item_excess > 0.03:
+                    is_overflowing_item = True
+                    item_overflow = round(item_excess, 2)
+
+            if is_outdated:
+                status = "outdated"
+                overflow = 0.0
+            elif is_missing:
+                status = "missing"
+                overflow = 0.0
+            elif is_overflowing_item:
+                status = "needs_optimization"
+                overflow = max(0.06, item_overflow)
+            elif active_dur <= local_avail and spd <= 1.01:
+                status = "natural"
+                overflow = 0.0
+            else:
+                status = "speed_adjusted"
+                overflow = 0.0
+
+            pieces.append(
+                ScheduledPiece(
+                    idx=it.get("idx", s_idx),
+                    segment_order=ord_id,
+                    segment_id=str(it.get("segment_id", "")),
+                    start_time=round(it["start_time"], 2),
+                    end_time=round(it["end_time"], 2),
+                    orig_duration=round(orig, 2),
+                    raw_duration=round(raw, 2),
+                    audio_path=it.get("audio_path"),
+                    allocated_start=st,
+                    available_window=local_avail,
+                    effective_window=local_eff,
+                    required_tempo=item_req,
+                    applied_tempo=spd,
+                    status=status,
+                    overflow_seconds=overflow,
+                    khmer_text=it.get("khmer_text", "") or "",
+                    english_text=it.get("english_text", "") or "",
+                    is_manually_edited=bool(it.get("is_manually_edited", False)),
+                    trimmed_duration=round(trimmed, 3),
+                    trim_start=it.get("trim_start", 0.0),
+                    trim_end=it.get("trim_end", raw),
+                    has_boundary_trim=trim_active,
+                    processed_audio_path=variant_path,
+                    processed_duration=dur,
+                    scheduled_start=st,
+                    scheduled_end=end_t,
+                    local_overflow_seconds=round(max(0.0, end_t - (local_limit - margin)), 3),
+                    alignment_delay_seconds=round(st - float(it["start_time"]), 3),
+                )
+            )
+
+        # Use measured placement rather than the prediction from refinement.
+        measured_overflow = max(0.0, round(t_sim - g_deadline, 2))
+        if measured_overflow <= 0.05:
+            for piece in pieces:
+                if piece.status == "needs_optimization":
+                    piece.status = "speed_adjusted" if piece.applied_tempo > 1 else "natural"
+                    piece.overflow_seconds = 0.0
+        elif not any(p.status == "needs_optimization" for p in pieces):
+            valid_candidates = [p for p in pieces if p.status not in ("outdated", "missing")]
+            if valid_candidates:
+                overflow_candidates = sorted(
+                    valid_candidates,
+                    key=lambda p: (p.raw_duration - p.orig_duration),
+                    reverse=True,
+                )
+                target_p = overflow_candidates[0]
+                target_p.status = "needs_optimization"
+                target_p.overflow_seconds = round(measured_overflow, 2)
+
+        return pieces, t_sim, measured_overflow
+
+    @staticmethod
+    def _boost_conflicting_group_tempos(
+        pieces: List[ScheduledPiece],
+        g_items_by_order: Dict[int, Dict[str, Any]],
+        tempos: Dict[int, float],
+        use_trim: Dict[int, bool],
+        g_overflow: float,
+        conflict_cap: float,
+    ) -> bool:
+        """Speed up only conflicting pieces inside an overflowing phrase group."""
+        candidates = [
+            p for p in pieces
+            if p.status not in ("outdated", "missing") and p.applied_tempo < conflict_cap - 1e-4
+        ]
+        if not candidates or g_overflow <= 0.05:
+            return False
+
+        # First speed up only segments whose own duration exceeds their budget;
+        # avoid penalizing a normal segment pushed late by an earlier overflowing segment.
+        duration_over = [
+            p for p in candidates
+            if p.processed_duration > p.effective_window + 0.03
+        ]
+        target_list = duration_over or [
+            p for p in candidates
+            if p.local_overflow_seconds > 0.03
+        ]
+        changed = False
+        if target_list:
+            for p in target_list:
+                it = g_items_by_order.get(p.segment_order)
+                if not it:
+                    continue
+                active_dur = float(it["trimmed_duration"] if use_trim[p.segment_order] else it["raw_duration"])
+                curr_dur = p.processed_duration if p.processed_duration > 0 else (active_dur / max(1.0, p.applied_tempo))
+                if p.processed_duration > p.effective_window + 0.03:
+                    # Target this segment's own window so one segment does not absorb another's overflow.
+                    target_dur = max(0.20, max(p.effective_window - 0.02, curr_dur - g_overflow - 0.02))
+                else:
+                    target_dur = max(0.20, curr_dur - g_overflow - 0.02)
+                needed = min(conflict_cap, max(p.applied_tempo + 0.02, math.ceil(active_dur / target_dur * 100) / 100))
+                needed = round(needed, 2)
+                if needed > tempos[p.segment_order] + 1e-4:
+                    tempos[p.segment_order] = needed
+                    changed = True
+            return changed
+
+        # Group overflow caused solely by delayed group start / cumulative gaps: trim longest piece
+        culprit = max(candidates, key=lambda p: (p.processed_duration - p.orig_duration, p.processed_duration))
+        it = g_items_by_order.get(culprit.segment_order)
+        if not it:
+            return False
+        active_dur = float(it["trimmed_duration"] if use_trim[culprit.segment_order] else it["raw_duration"])
+        curr_dur = culprit.processed_duration if culprit.processed_duration > 0 else (active_dur / max(1.0, culprit.applied_tempo))
+        target_dur = max(0.20, curr_dur - g_overflow - 0.02)
+        needed = min(conflict_cap, max(culprit.applied_tempo + 0.02, math.ceil(active_dur / target_dur * 100) / 100))
+        needed = round(needed, 2)
+        if needed > tempos[culprit.segment_order] + 1e-4:
+            tempos[culprit.segment_order] = needed
+            return True
+        return False
+
     def schedule_timeline(
         self,
         items: List[Dict[str, Any]],
         target_duration: float,
         max_tempo: Optional[float] = None,
         fill_mode: str = "natural",
+        conflict_max_tempo: Optional[float] = None,
     ) -> List[ScheduledGroup]:
         """Group speech items, compute timeline bounds, and calculate optimal
         adaptive speeds and timing budgets using quality-first boundary trimming
@@ -135,7 +336,17 @@ class TimelineScheduler:
             return []
 
         active_max_tempo = float(max_tempo) if max_tempo is not None else (float(self.max_tempo) if self.max_tempo is not None else 1.25)
-        active_max_tempo = min(1.25, max(1.0, active_max_tempo))
+        active_max_tempo = min(8.0, max(1.0, active_max_tempo))
+        resolved_conflict_max = (
+            float(conflict_max_tempo)
+            if conflict_max_tempo is not None
+            else (float(self.conflict_max_tempo) if self.conflict_max_tempo is not None else None)
+        )
+        effective_conflict_cap = (
+            min(8.0, max(active_max_tempo, resolved_conflict_max))
+            if resolved_conflict_max is not None
+            else active_max_tempo
+        )
         p_min = self.min_pause_seconds
         margin = self.safety_margin_seconds
 
@@ -354,146 +565,50 @@ class TimelineScheduler:
                     break
 
             # Final simulation and piece creation
-            pieces: List[ScheduledPiece] = []
-            t_sim = actual_g_start
-            g_overflow = max(0.0, round(t_sim_refined - g_deadline, 2)) if t_sim_refined > g_deadline else 0.0
-            total_excess_active = sum(
-                max(0.0, (it["trimmed_duration"] if use_trim[int(it.get("segment_order", 0))] else float(it.get("raw_duration", 0.0))) - float(it.get("orig_duration", 0.0)))
-                for it in g_items
+            initial_overflow = max(0.0, round(t_sim_refined - g_deadline, 2)) if t_sim_refined > g_deadline else 0.0
+            pieces, t_sim, g_overflow = self._simulate_group_pieces(
+                g_items=g_items,
+                g_limit=g_limit,
+                g_deadline=g_deadline,
+                actual_g_start=actual_g_start,
+                group_lead_borrow=group_lead_borrow,
+                initial_overflow=initial_overflow,
+                tempos=tempos,
+                use_trim=use_trim,
+                max_refit_tempo=active_max_tempo,
+                allow_within_cap_refit=True,
             )
 
-            for s_idx, it in enumerate(g_items):
-                ord_id = int(it.get("segment_order", s_idx + 1))
-                raw = float(it.get("raw_duration", 0.0))
-                trimmed = float(it.get("trimmed_duration", raw))
-                trim_active = use_trim[ord_id]
-                active_dur = trimmed if trim_active else raw
-                orig = float(it.get("orig_duration", 0.1))
-                spd = tempos[ord_id]
-                dur = round((active_dur / spd) if spd > 0 else 0.0, 3)
-
-                variant_path, measured_duration = self._measure_variant(it, spd, trim_active)
-                if measured_duration is not None:
-                    dur = measured_duration
-
-                st = round(max(it["start_time"] - group_lead_borrow, t_sim if s_idx == 0 else (t_sim + p_min)) * 44100) / 44100
-                local_limit = float(g_items[s_idx + 1]["start_time"]) if s_idx < k - 1 else g_limit
-                actual_window = max(0.05, local_limit - margin - st)
-                if dur > actual_window + 0.05 and 1.0 < spd < active_max_tempo:
-                    # Hypothetical leading slack is unavailable when the previous
-                    # measured take occupies it. Fit the actual allocated window.
-                    spd = min(active_max_tempo, max(spd, math.ceil(active_dur / actual_window * 100) / 100))
-                    variant_path, measured_duration = self._measure_variant(it, spd, trim_active)
-                    dur = measured_duration if measured_duration is not None else active_dur / spd
-                end_t = st + dur
-                t_sim = end_t
-
-                if s_idx < k - 1:
-                    local_limit = float(g_items[s_idx + 1]["start_time"])
-                else:
-                    local_limit = g_limit
-                local_avail = round(max(0.1, local_limit - float(it["start_time"])), 2)
-                local_eff = max(0.05, round(local_avail - margin, 2))
-
-                prev_t = float(g_items[s_idx - 1]["end_time"]) if s_idx > 0 else (float(raw_groups[g_idx - 1][-1]["end_time"]) if g_idx > 0 else 0.0)
-                item_lead_borrow = min(self.max_lead_borrow_seconds, max(0.0, float(it["start_time"]) - prev_t))
-                tot_eff = round(local_eff + item_lead_borrow, 2)
-                item_req = round(active_dur / local_eff, 2) if local_eff > 0 else 1.0
-
-                is_outdated = bool(it.get("is_outdated", False))
-                is_missing = bool(it.get("is_missing", False)) or (raw <= 0.0)
-
-                is_overflowing_item = False
-                item_overflow = 0.0
-                if not is_outdated and not is_missing:
-                    # Placement already includes safely borrowed preceding slack.
-                    # A raw/local ratio falsely flags speech that actually finishes
-                    # before the next source boundary after allocation.
-                    item_excess = max(0.0, end_t - (local_limit - margin))
-                    if item_excess > 0.05:
-                        is_overflowing_item = True
-                        item_overflow = round(item_excess, 2)
-                    elif g_overflow > 0.05 and item_excess > 0.03:
-                        is_overflowing_item = True
-                        item_overflow = round(item_excess, 2)
-
-                if is_outdated:
-                    status = "outdated"
-                    overflow = 0.0
-                elif is_missing:
-                    status = "missing"
-                    overflow = 0.0
-                elif is_overflowing_item:
-                    status = "needs_optimization"
-                    overflow = max(0.06, item_overflow)
-                elif active_dur <= local_avail and spd <= 1.01:
-                    status = "natural"
-                    overflow = 0.0
-                else:
-                    status = "speed_adjusted"
-                    overflow = 0.0
-
-                pieces.append(
-                    ScheduledPiece(
-                        idx=it.get("idx", s_idx),
-                        segment_order=ord_id,
-                        segment_id=str(it.get("segment_id", "")),
-                        start_time=round(it["start_time"], 2),
-                        end_time=round(it["end_time"], 2),
-                        orig_duration=round(orig, 2),
-                        raw_duration=round(raw, 2),
-                        audio_path=it.get("audio_path"),
-                        allocated_start=st,
-                        available_window=local_avail,
-                        effective_window=local_eff,
-                        required_tempo=item_req,
-                        applied_tempo=spd,
-                        status=status,
-                        overflow_seconds=overflow,
-                        khmer_text=it.get("khmer_text", "") or "",
-                        english_text=it.get("english_text", "") or "",
-                        is_manually_edited=bool(it.get("is_manually_edited", False)),
-                        trimmed_duration=round(trimmed, 3),
-                        trim_start=it.get("trim_start", 0.0),
-                        trim_end=it.get("trim_end", raw),
-                        has_boundary_trim=trim_active,
-                        processed_audio_path=variant_path,
-                        processed_duration=dur,
-                        scheduled_start=st,
-                        scheduled_end=end_t,
-                        local_overflow_seconds=round(max(0.0, end_t - (local_limit - margin)), 3),
-                        alignment_delay_seconds=round(st - float(it["start_time"]), 3),
+            # Tier-2 conflict resolution: only speed up segments causing remaining conflicts.
+            if effective_conflict_cap > active_max_tempo and g_overflow > 0.05:
+                g_items_by_order = {
+                    int(it.get("segment_order", s_idx + 1)): it
+                    for s_idx, it in enumerate(g_items)
+                }
+                for _ in range(max(6, len(g_items) + 4)):
+                    if not self._boost_conflicting_group_tempos(
+                        pieces=pieces,
+                        g_items_by_order=g_items_by_order,
+                        tempos=tempos,
+                        use_trim=use_trim,
+                        g_overflow=g_overflow,
+                        conflict_cap=effective_conflict_cap,
+                    ):
+                        break
+                    pieces, t_sim, g_overflow = self._simulate_group_pieces(
+                        g_items=g_items,
+                        g_limit=g_limit,
+                        g_deadline=g_deadline,
+                        actual_g_start=actual_g_start,
+                        group_lead_borrow=group_lead_borrow,
+                        initial_overflow=g_overflow,
+                        tempos=tempos,
+                        use_trim=use_trim,
+                        max_refit_tempo=effective_conflict_cap,
+                        allow_within_cap_refit=False,
                     )
-                )
-
-            # Use measured placement rather than the prediction from refinement.
-            g_overflow = max(0.0, round(t_sim - g_deadline, 2))
-
-            # Original per-phrase slots are soft boundaries inside a group.
-            # Preserve alignment warnings, while export readiness follows the
-            # complete measured, non-overlapping schedule and its hard deadline.
-            if g_overflow <= 0.05:
-                for piece in pieces:
-                    if piece.status == "needs_optimization":
-                        piece.status = "speed_adjusted" if piece.applied_tempo > 1 else "natural"
-                        piece.overflow_seconds = 0.0
-
-            # Honest group overflow attribution: if whole group overflows deadline,
-            # at least one valid piece MUST be marked with needs_optimization to prevent false export readiness!
-            if g_overflow > 0.05 and not any(p.status == "needs_optimization" for p in pieces):
-                valid_candidates = [
-                    p for p in pieces
-                    if p.status not in ("outdated", "missing")
-                ]
-                if valid_candidates:
-                    overflow_candidates = sorted(
-                        valid_candidates,
-                        key=lambda p: (p.raw_duration - p.orig_duration),
-                        reverse=True,
-                    )
-                    target_p = overflow_candidates[0]
-                    target_p.status = "needs_optimization"
-                    target_p.overflow_seconds = round(g_overflow, 2)
+                    if g_overflow <= 0.05:
+                        break
 
             current_timeline = t_sim
             g_overflow = max(0.0, round(t_sim - g_deadline, 2)) if t_sim > g_deadline else 0.0

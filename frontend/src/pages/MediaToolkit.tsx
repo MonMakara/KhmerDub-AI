@@ -4287,15 +4287,34 @@ export const MediaToolkit: React.FC<MediaToolkitProps> = ({ projects = [] }) => 
                 }}
                 className="w-full p-2.5 rounded-xl border border-slate-200 text-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               >
-                {ttsVoices.map((v) => (
-                  <option
-                    key={`${v.provider}-${v.voice}`}
-                    value={`${v.provider}::${v.voice}`}
-                    disabled={!v.is_available}
-                  >
-                    {v.label} ({v.provider.toUpperCase()}) {!v.is_available ? '— Offline' : ''}
-                  </option>
-                ))}
+                <optgroup label="Standard System Voices">
+                  {ttsVoices
+                    .filter((v) => !v.is_custom)
+                    .map((v) => (
+                      <option
+                        key={`${v.provider}-${v.voice}`}
+                        value={`${v.provider}::${v.voice}`}
+                        disabled={!v.is_available}
+                      >
+                        {v.label} ({v.provider.toUpperCase()}) {!v.is_available ? '— Offline' : ''}
+                      </option>
+                    ))}
+                </optgroup>
+                {ttsVoices.some((v) => v.is_custom) && (
+                  <optgroup label="Custom Voice Profiles">
+                    {ttsVoices
+                      .filter((v) => v.is_custom)
+                      .map((v) => (
+                        <option
+                          key={`${v.provider}-${v.voice}`}
+                          value={`${v.provider}::${v.voice}`}
+                          disabled={!v.is_available}
+                        >
+                          {v.label} ({v.gender}) {!v.is_available ? '(Offline)' : '• Ready'}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </select>
 
               {/* Preview Button */}
@@ -4920,11 +4939,26 @@ export const MediaToolkit: React.FC<MediaToolkitProps> = ({ projects = [] }) => 
                                   className="w-full mt-1 p-1.5 rounded border border-slate-200 text-slate-800 text-xs"
                                 >
                                   <option value="">-- Use Global Voice --</option>
-                                  {ttsVoices.map((v) => (
-                                    <option key={`${v.provider}-${v.voice}`} value={`${v.provider}::${v.voice}`}>
-                                      {v.label} ({v.provider.toUpperCase()})
-                                    </option>
-                                  ))}
+                                  <optgroup label="Standard System Voices">
+                                    {ttsVoices
+                                      .filter((v) => !v.is_custom)
+                                      .map((v) => (
+                                        <option key={`${v.provider}-${v.voice}`} value={`${v.provider}::${v.voice}`} disabled={!v.is_available}>
+                                          {v.label} ({v.provider.toUpperCase()})
+                                        </option>
+                                      ))}
+                                  </optgroup>
+                                  {ttsVoices.some((v) => v.is_custom) && (
+                                    <optgroup label="Custom Voice Profiles">
+                                      {ttsVoices
+                                        .filter((v) => v.is_custom)
+                                        .map((v) => (
+                                          <option key={`${v.provider}-${v.voice}`} value={`${v.provider}::${v.voice}`} disabled={!v.is_available}>
+                                            {v.label} ({v.gender}) {!v.is_available ? '(Offline)' : ''}
+                                          </option>
+                                        ))}
+                                    </optgroup>
+                                  )}
                                 </select>
                               </div>
 

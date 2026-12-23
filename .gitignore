@@ -44,8 +44,12 @@ data/.secrets/
 *.enc
 *.key
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
 *.backup*
 *.zip
 *.tar.gz
