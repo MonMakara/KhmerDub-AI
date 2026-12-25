@@ -38,7 +38,7 @@ class Settings(BaseSettings):
                 return [i.strip() for i in v.split(",") if i.strip()]
         elif isinstance(v, list):
             return v
-        return ["*"]
+        return ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     # Storage Paths
     DATA_DIR: Path = Path("/app/data")
@@ -80,7 +80,7 @@ class Settings(BaseSettings):
 
     # VoxCPM2 Custom Voice Cloning Worker
     VOXCPM_WORKER_ENABLED: bool = True
-    VOXCPM_WORKER_URL: str = "http://172.18.0.1:8002"
+    VOXCPM_WORKER_URL: str = "http://host.docker.internal:8002"
     VOXCPM_INTERNAL_SECRET: str = "khmerdub-voxcpm-internal-auth-token-2026"
     VOXCPM_TIMEOUT_SECONDS: float = 60.0
 

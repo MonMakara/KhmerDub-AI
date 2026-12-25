@@ -7,6 +7,7 @@ providing reference-conditioned Khmer voice cloning on the NVIDIA RTX 4060 GPU.
 import asyncio
 import gc
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -19,6 +20,17 @@ import psutil
 import numpy as np
 import soundfile as sf
 import torch
+
+# Compatibility shim for PyTorch versions that removed torch.jit.script
+# while voxcpm's AudioVAE still decorates snake() with @torch.jit.script.
+if not hasattr(torch.jit, "script"):
+    def _noop_jit_script(obj=None, *args, **kwargs):
+        if obj is None:
+            return lambda fn: fn
+        return obj
+
+    torch.jit.script = _noop_jit_script
+
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, status
 from pydantic import BaseModel, Field
@@ -95,11 +107,59 @@ logging.basicConfig(
 logger = logging.getLogger("voxcpm_worker")
 
 MODEL_DIR = (DATA_DIR / "model_cache" / "voxcpm2").resolve()
+VOXCPM_MODEL_ID = os.environ.get("VOXCPM_MODEL_ID", "openbmb/VoxCPM2")
+VOXCPM_AUTO_DOWNLOAD = os.environ.get("VOXCPM_AUTO_DOWNLOAD", "true").strip().lower() in ("1", "true", "yes")
 DEFAULT_SECRET = "khmerdub-voxcpm-internal-auth-token-2026"
 INTERNAL_SECRET = os.environ.get("VOXCPM_INTERNAL_SECRET", DEFAULT_SECRET)
 # VoxCPM2 uses ~5.30 GB allocated at rest and ~5.52 GB peak during synthesis (~0.22 GB headroom).
 MIN_INFERENCE_VRAM_GB = float(os.environ.get("VOXCPM_MIN_FREE_VRAM_GB", "0.25"))
 MAX_PROMPT_CACHE_ENTRIES = int(os.environ.get("VOXCPM_MAX_PROMPT_CACHE", "3"))
+
+
+def is_model_cached() -> bool:
+    """Return True when required VoxCPM2 weight files exist in MODEL_DIR."""
+    return (MODEL_DIR / "model.safetensors").is_file() and (MODEL_DIR / "audiovae.pth").is_file()
+
+
+def ensure_model_weights() -> Path:
+    """Ensure VoxCPM2 weights exist locally; download automatically from Hugging Face if enabled."""
+    if is_model_cached():
+        return MODEL_DIR
+
+    if not VOXCPM_AUTO_DOWNLOAD:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"VoxCPM2 weights not found at {MODEL_DIR} and VOXCPM_AUTO_DOWNLOAD=false. "
+                "Run './scripts/download-models.sh --voxcpm' to download the checkpoint."
+            ),
+        )
+
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    logger.info("VoxCPM2 weights not found locally; downloading '%s' into %s...", VOXCPM_MODEL_ID, MODEL_DIR)
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            repo_id=VOXCPM_MODEL_ID,
+            local_dir=str(MODEL_DIR),
+        )
+    except Exception as e:
+        logger.exception("Failed to download VoxCPM2 model '%s': %s", VOXCPM_MODEL_ID, e)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Failed to download VoxCPM2 checkpoint '{VOXCPM_MODEL_ID}': {e}. "
+                "Verify internet access or run './scripts/download-models.sh --voxcpm'."
+            ),
+        )
+
+    if not is_model_cached():
+        raise HTTPException(
+            status_code=500,
+            detail=f"VoxCPM2 download completed but required weights are missing in {MODEL_DIR}.",
+        )
+    return MODEL_DIR
 
 # Global model state & concurrency lock
 _model = None
@@ -136,31 +196,40 @@ class SynthesizeResponse(BaseModel):
 
 
 def resolve_path(path_str: str) -> Path:
-    """Safely map container paths (/app/data/...) and relative paths to host workspace."""
+    """Safely map container paths (/app/data/...) and relative paths strictly within DATA_DIR."""
     if not path_str or not path_str.strip():
         raise HTTPException(status_code=400, detail="Empty path specified")
 
     clean_str = path_str.strip()
     if clean_str.startswith("/app/data/"):
         rel = clean_str[len("/app/data/") :]
-        resolved = (DATA_DIR / rel).resolve()
-    elif clean_str.startswith("/app/"):
-        rel = clean_str[len("/app/") :]
-        resolved = (WORKSPACE_ROOT / rel).resolve()
+        candidate = DATA_DIR / rel
     else:
         p = Path(clean_str)
-        if not p.is_absolute():
-            resolved = (DATA_DIR / p).resolve()
-        else:
-            resolved = p.resolve()
+        candidate = (DATA_DIR / p) if not p.is_absolute() else p
 
-    # Security boundary check: ensure resolved path is within workspace
+    if candidate.is_symlink():
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access denied: symlink path '{clean_str}' is not allowed.",
+        )
+
+    resolved = candidate.resolve()
+
+    # Security boundary check: restrict strictly to DATA_DIR (never repo source, .env, or .secrets)
     try:
-        resolved.relative_to(WORKSPACE_ROOT)
+        rel_to_data = resolved.relative_to(DATA_DIR)
     except ValueError:
         raise HTTPException(
             status_code=403,
-            detail=f"Access denied: path '{clean_str}' is outside allowed workspace boundaries.",
+            detail=f"Access denied: path '{clean_str}' is outside allowed data directory.",
+        )
+
+    top_part = rel_to_data.parts[0] if rel_to_data.parts else ""
+    if top_part == ".secrets" or resolved.name.startswith("khmerdub.db"):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: sensitive internal storage path.",
         )
 
     return resolved
@@ -252,8 +321,8 @@ def get_optimized_reference_path(ref_path: Path, max_duration_sec: float = 15.0)
 
 
 def verify_internal_auth(x_internal_token: Optional[str] = Header(None)):
-    """Enforce shared internal authentication token."""
-    if not x_internal_token or x_internal_token != INTERNAL_SECRET:
+    """Enforce shared internal authentication token using constant-time comparison."""
+    if not x_internal_token or not hmac.compare_digest(x_internal_token, INTERNAL_SECRET):
         logger.warning("Unauthorized inference worker request received.")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -313,6 +382,8 @@ async def get_or_load_model():
                 detail=f"Insufficient free VRAM ({vram['vram_free_gb']} GB < 4.0 GB requirement) to load VoxCPM2 model.",
             )
 
+        await asyncio.to_thread(ensure_model_weights)
+
         logger.info("Loading official VoxCPM2 model from %s on CUDA...", MODEL_DIR)
         t_start = time.time()
         try:
@@ -362,6 +433,8 @@ async def health_check():
         "process_vram_allocated_gb": vram["process_vram_allocated_gb"],
         "process_vram_reserved_gb": vram["process_vram_reserved_gb"],
         "ram_available_gb": round(vm.available / (1024**3), 2),
+        "model_id": VOXCPM_MODEL_ID,
+        "model_cached": is_model_cached(),
         "model_loaded": _model is not None,
         "busy": _is_busy,
     }
@@ -559,6 +632,7 @@ async def synthesize_khmer_speech(
 
             # Write standard 48 kHz studio mono 16-bit PCM WAV
             sample_rate = 48000
+            used_fallback = False
             try:
                 sf.write(str(out_host_path), wav, sample_rate, subtype="PCM_16")
             except Exception as write_err:
@@ -570,6 +644,7 @@ async def synthesize_khmer_speech(
                 fallback_path = temp_dir / f"fallback_{int(time.time()*1000)}_{out_host_path.name}"
                 sf.write(str(fallback_path), wav, sample_rate, subtype="PCM_16")
                 out_host_path = fallback_path
+                used_fallback = True
 
             # Verify generated file
             data, sr = sf.read(str(out_host_path))
@@ -590,7 +665,7 @@ async def synthesize_khmer_speech(
                 duration_seconds=duration,
                 sample_rate=sr,
                 generation_time_s=gen_time,
-                output_audio_path=payload.output_audio_path or str(out_host_path),
+                output_audio_path=str(out_host_path) if used_fallback else (payload.output_audio_path or str(out_host_path)),
                 peak_vram_gb=peak_vram,
                 cache_hit=cache_hit,
             )

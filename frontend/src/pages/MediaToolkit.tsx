@@ -881,7 +881,12 @@ export const MediaToolkit: React.FC<MediaToolkitProps> = ({ projects = [] }) => 
         emotion_style: ttsEmotionStyle,
       });
       const url = URL.createObjectURL(blob);
-      setTtsPreviewAudioUrl(url);
+      setTtsPreviewAudioUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) {
+          URL.revokeObjectURL(prev);
+        }
+        return url;
+      });
       if (previewAudioRef.current) {
         previewAudioRef.current.src = url;
         previewAudioRef.current.play().catch((e) => console.warn('Preview play error:', e));

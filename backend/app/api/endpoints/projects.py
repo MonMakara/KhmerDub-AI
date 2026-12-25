@@ -994,7 +994,7 @@ async def upload_video(
                     f.close()
                     dest_path.unlink(missing_ok=True)
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE
                         if hasattr(status, "HTTP_413_CONTENT_TOO_LARGE")
                         else 413,
                         detail=f"Video file exceeds maximum allowed size of {settings.MAX_UPLOAD_SIZE_MB}MB",
@@ -1426,7 +1426,14 @@ async def import_project_transcript(
     filename = ""
     if file is not None and getattr(file, "filename", None) and hasattr(file, "read"):
         filename = file.filename or ""
-        raw_bytes = await file.read()
+        max_text_bytes = 10 * 1024 * 1024
+        try:
+            raw_bytes = await file.read(max_text_bytes + 1)
+        finally:
+            if hasattr(file, "close"):
+                await file.close()
+        if len(raw_bytes) > max_text_bytes:
+            raise HTTPException(status_code=413, detail="Transcript file exceeds 10 MB maximum size.")
         content = raw_bytes.decode("utf-8", errors="replace")
     elif isinstance(raw_content, str) and raw_content.strip():
         content = raw_content
@@ -1629,7 +1636,7 @@ def _load_raw_segments_for_project(project: Project, db: Session) -> List[Transc
 
     # Check data/projects/{project_id}/asr_raw.json
     try:
-        asr_dir = Path(settings.PROJECTS_DATA_DIR if hasattr(settings, "PROJECTS_DATA_DIR") else "/app/data/projects") / project.id
+        asr_dir = get_project_base_dir(project.id)
         asr_file = asr_dir / "asr_raw.json"
         if asr_file.exists():
             data = json.loads(asr_file.read_text(encoding="utf-8"))
@@ -2375,7 +2382,14 @@ async def import_project_translation(
     filename = ""
     if file is not None and getattr(file, "filename", None) and hasattr(file, "read"):
         filename = file.filename or ""
-        raw_bytes = await file.read()
+        max_text_bytes = 10 * 1024 * 1024
+        try:
+            raw_bytes = await file.read(max_text_bytes + 1)
+        finally:
+            if hasattr(file, "close"):
+                await file.close()
+        if len(raw_bytes) > max_text_bytes:
+            raise HTTPException(status_code=413, detail="Transcript file exceeds 10 MB maximum size.")
         content = raw_bytes.decode("utf-8", errors="replace")
     elif isinstance(raw_content, str) and raw_content.strip():
         content = raw_content

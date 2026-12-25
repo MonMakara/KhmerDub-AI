@@ -154,9 +154,16 @@ def is_safe_ip(ip_str: str) -> bool:
             if ip in net:
                 return False
 
-    # Check for IPv6 mapped IPv4 addresses (e.g. ::ffff:127.0.0.1)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        return is_safe_ip(str(ip.ipv4_mapped))
+    # Check for IPv6 mapped, 6to4, and Teredo embedded IPv4 addresses
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped and not is_safe_ip(str(ip.ipv4_mapped)):
+            return False
+        if ip.sixtofour and not is_safe_ip(str(ip.sixtofour)):
+            return False
+        if ip.teredo:
+            server_ip, client_ip = ip.teredo
+            if not is_safe_ip(str(server_ip)) or not is_safe_ip(str(client_ip)):
+                return False
 
     return True
 
@@ -303,6 +310,7 @@ _thread_local = threading.local()
 _orig_create_connection = socket.create_connection
 _orig_getaddrinfo = socket.getaddrinfo
 _orig_socket_connect = socket.socket.connect
+_orig_socket_connect_ex = socket.socket.connect_ex
 _orig_thread_start = threading.Thread.start
 
 
@@ -325,18 +333,31 @@ def _guarded_create_connection(address, *args, **kwargs):
     return _orig_create_connection(address, *args, **kwargs)
 
 
+def _verify_socket_address(address) -> None:
+    """Validate destination IP or hostname before allowing a socket connection."""
+    if isinstance(address, (list, tuple)) and len(address) >= 2:
+        raw_host = str(address[0])
+        port = int(address[1]) if isinstance(address[1], int) else 443
+        try:
+            ip = ipaddress.ip_address(raw_host)
+            if not is_safe_ip(str(ip)):
+                raise SSRFSecurityError(f"Direct socket connection to restricted IP '{raw_host}' is prohibited.")
+        except ValueError:
+            resolve_and_verify_hostname(raw_host, port)
+
+
 def _guarded_socket_connect(self, address):
-    """Wrapped socket.socket.connect to block direct connections to restricted IPs."""
+    """Wrapped socket.socket.connect to block direct connections to restricted IPs/hosts."""
     if is_guard_active():
-        if isinstance(address, (list, tuple)) and len(address) >= 2:
-            raw_ip = str(address[0])
-            try:
-                ip = ipaddress.ip_address(raw_ip)
-                if not is_safe_ip(str(ip)):
-                    raise SSRFSecurityError(f"Direct socket connection to restricted IP '{raw_ip}' is prohibited.")
-            except ValueError:
-                pass
+        _verify_socket_address(address)
     return _orig_socket_connect(self, address)
+
+
+def _guarded_socket_connect_ex(self, address):
+    """Wrapped socket.socket.connect_ex to block direct connections to restricted IPs/hosts."""
+    if is_guard_active():
+        _verify_socket_address(address)
+    return _orig_socket_connect_ex(self, address)
 
 
 def _guarded_getaddrinfo(host, port, *args, **kwargs):
@@ -406,4 +427,5 @@ def safe_connection_guard():
 socket.create_connection = _guarded_create_connection
 socket.getaddrinfo = _guarded_getaddrinfo
 socket.socket.connect = _guarded_socket_connect
+socket.socket.connect_ex = _guarded_socket_connect_ex
 threading.Thread.start = _guarded_thread_start

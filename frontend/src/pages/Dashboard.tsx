@@ -45,7 +45,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const totalProjects = projects.length;
   const completedProjects = projects.filter((p) => p.status === 'completed').length;
   const processingProjects = projects.filter((p) =>
-    ['uploaded', 'audio_extracted', 'transcribing', 'translating', 'generating_voice', 'synchronizing'].includes(p.status)
+    [
+      'uploaded',
+      'audio_extracted',
+      'transcribing',
+      'transcribed',
+      'translating',
+      'translated',
+      'generating_voice',
+      'voice_generated',
+      'synchronizing',
+      'exporting',
+    ].includes(p.status)
   ).length;
   const attentionProjects = projects.filter((p) => p.status === 'failed' || p.status === 'created').length;
 

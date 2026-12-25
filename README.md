@@ -1,138 +1,176 @@
 # KhmerDub AI
 
-**KhmerDub AI** is a Dockerized web platform for **automated English-to-Khmer video dubbing**, **speaker voice cloning**, and **bilingual (Khmer & English) Text-to-Speech Studio** built with FastAPI, React, Whisper, NLLB-200 / Cloud LLMs, Microsoft Edge Neural TTS, VoxCPM2, and FFmpeg.
+**KhmerDub AI** is a Docker-first, local-first web platform for **automated English-to-Khmer video dubbing**, **speaker voice cloning (VoxCPM2)**, **Khmer subtitle authoring & burn-in**, and **standalone bilingual (Khmer & English) media tooling**.
+
+---
+
+## Quick Start (Recommended: Docker Compose)
+
+You do **not** need to install Python, Node.js, or FFmpeg on your host machine — Docker manages all core dependencies.
+
+### Linux / macOS / WSL2
+
+```bash
+git clone https://github.com/MonMakara/KhmerDub-AI.git
+cd KhmerDub-AI
+./scripts/setup.sh
+```
+
+### Windows (PowerShell + Docker Desktop)
+
+```powershell
+git clone https://github.com/MonMakara/KhmerDub-AI.git
+cd KhmerDub-AI
+.\scripts\setup.ps1
+```
+
+### Manual Docker Compose (All Platforms)
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
+
+Once healthy (~15–30s on first start), open:
+
+- **Web App**: http://localhost:5173
+- **Backend API**: http://localhost:8000
+- **Interactive API Docs (Swagger)**: http://localhost:8000/docs
 
 ---
 
 ## Key Features
 
 - **5-Stage Dubbing Studio (`Media`, `Transcript`, `Translation`, `Voice`, `Export`)**:
-  - **ASR Transcription**: Timestamped English speech recognition using `faster-whisper` (plus Khmer ASR support via fine-tuned Whisper CT2).
-  - **Flexible AI Translation**: Free offline Meta NLLB-200 (`eng_Latn` → `khm_Khmr`), or optional Cloud AI credentials (Gemini, OpenAI, Anthropic Claude, DeepSeek, Groq, OpenRouter, Mistral, Ollama) encrypted locally in `data/.secrets/credentials.enc`.
-  - **Speaker Detection & Multi-Speaker Voice Cloning**: Auto-detect speakers from uploaded videos, assign or clone distinct reference voices per speaker/segment, and speak in Khmer or English using **VoxCPM2**.
-  - **Adaptive Conflict Speedup (Zero Word-Cutting / Zero Silent Truncation)**: Normal segments remain at natural speed (`1.0x`–`1.25x`), while only overflowing segments automatically accelerate using pitch-preserving chained FFmpeg `atempo` filters to fit exact video timestamps.
-  - **Video Export, BGM Ducking & Khmer Subtitle Burn-In**: Remuxes synchronized dialogue onto MP4 with optional background music preservation, aspect ratio reframing (`9:16`, `1:1`, `16:9`), and bundled Khmer typography (`fonts/`).
-- **Standalone Media Toolkit**:
-  - **Text-to-Speech Studio**: Convert Khmer or **English** text into segmented speech and assembled `MP3` / `WAV` narration using Microsoft Edge voices or your **Custom Cloned Voices (`voxcpm`)**.
-  - **Transcript-to-Audio**: Synthesize timestamped `.srt` / `.vtt` subtitles using global or per-segment system or cloned voices.
-  - **Media Downloader, Audio/Video Converter, Whisper Transcriber, Subtitle Translator**.
-- **Voice Studio**: Register and manage custom 48 kHz reference voice profiles with cryptographic speaker consent tracking.
+  - **Video Upload & Audio Extraction**: Validates MP4/MOV uploads (up to 500 MB) with FFprobe and extracts 16 kHz mono WAV.
+  - **ASR Transcription**: Timestamped English speech recognition via `faster-whisper` with VAD and sentence-aware segmentation.
+  - **Flexible AI Translation**: Free offline Meta `nllb-200-distilled-600M` (`eng_Latn` → `khm_Khmr`) with Khmer orthography formatting & glossary alignment, or optional Cloud LLMs (Gemini, OpenAI, Claude, DeepSeek, Groq, OpenRouter, Ollama) encrypted at rest in `data/.secrets/credentials.enc`.
+  - **Multi-Speaker & Voice Cloning**: Built-in Microsoft Edge Neural voices (Khmer Piseth/Sreymom, English Aria/Guy) plus optional custom speaker cloning with **VoxCPM2** (Khmer & English, 48 kHz).
+  - **Adaptive Timing & Video Export**: Pitch-preserving `atempo` timing adjustment without silent word truncation, optional BGM ducking, aspect ratio reframing (`16:9`, `9:16`, `1:1`), and Khmer subtitle burn-in (`fonts/`).
+- **Standalone Media Toolkit**: Text-to-Speech Studio, Transcript-to-Audio, Audio Cleaning & Separation (Demucs), Video & Audio Trimmers, Media Downloader, Whisper Transcriber, and Transcript-to-Text.
+- **Voice Studio**: Manage custom reference voice profiles with explicit speaker consent metadata.
 
 ---
 
-## Tech Stack
+## Technology Stack & Architecture
 
-- **Frontend**: React 18, Vite, TypeScript, Tailwind CSS
-- **Backend**: Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2.0, SQLite (WAL)
-- **Media & AI**: FFmpeg, `faster-whisper`, Meta `nllb-200-distilled-600M`, `edge-tts`, `VoxCPM2` (optional host GPU worker)
-- **Containerization**: Docker & Docker Compose
+- **Frontend**: React 18, Vite 5, TypeScript (strict), Tailwind CSS 3 (`frontend/`, port `5173`)
+- **Backend**: Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic, SQLite WAL (`backend/`, port `8000`)
+- **Media & AI**: FFmpeg/FFprobe, `faster-whisper`, Meta `nllb-200-distilled-600M`, `edge-tts`, Demucs 4, optional **VoxCPM2** (`openbmb/VoxCPM2`, port `8002`)
+
+```text
+Browser (localhost:5173)
+   │
+   ▼ HTTP/REST
+Frontend Container (Vite + React, :5173) ──► Backend Container (FastAPI + FFmpeg + Whisper + NLLB + Demucs, :8000)
+                                                 │                     │
+                                                 │                     └──► Optional VoxCPM2 GPU Worker (:8002)
+                                                 ▼                          (Docker GPU `compose.gpu.yaml` or Host Conda)
+                                       Persistent Storage
+                                       ├── ./data/ (SQLite DB, uploads, projects, voice profiles, logs)
+                                       └── Docker volume `khmerdub_model_cache` (Whisper, NLLB, Demucs)
+```
 
 ---
 
-## Installation & Quick Start
+## System Requirements & Supported Platforms
 
-### Prerequisites
+| Tier | CPU | RAM | GPU / VRAM | Free Disk |
+| --- | --- | --- | --- | --- |
+| **Minimum (CPU Mode)** | 4-core x86_64/ARM64 | 8 GB (16 GB recommended) | None required | 10 GB+ |
+| **Recommended (with VoxCPM2 Voice Cloning)** | 8-core | 16 GB+ | NVIDIA CUDA GPU, 8 GB+ VRAM (6 GB min) | 20 GB+ |
 
-- **Git**
-- **Docker Engine** & **Docker Compose v2** (`docker compose version`)
-- **Optional (only for Custom Voice Cloning / VoxCPM2)**:
-  - NVIDIA GPU (6 GB+ VRAM recommended) with CUDA drivers
-  - Conda (`Miniconda` / `Miniforge` / `Anaconda`)
-
-### Step 1: Clone the Repository
-
-```bash
-git clone https://github.com/MonMakara/KhmerDub-AI.git
-cd KhmerDub-AI
-```
-
-### Step 2: Create Local Environment File
-
-```bash
-cp .env.example .env
-```
-
-> `.env` and `data/.secrets/` are excluded from Git (`.gitignore`). Default settings work out of the box without adding any API keys.
-
-### Step 3: Start the Application (Docker)
-
-```bash
-docker compose up -d --build
-```
-
-Wait ~15–30 seconds on first startup for containers to become healthy. Verify health:
-
-```bash
-docker compose ps
-curl -s http://localhost:8000/api/health
-```
-
-### Step 4: Open in Browser
-
-- **Web App**: [http://localhost:5173](http://localhost:5173)
-- **Backend API**: [http://localhost:8000](http://localhost:8000)
-- **Swagger API Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
+| Platform | CPU Docker Mode | NVIDIA GPU Mode (VoxCPM2) | Verification Status |
+| --- | --- | --- | --- |
+| **Ubuntu Linux (x86_64)** | Supported | Supported (Host Conda or Docker GPU) | **Tested & Verified** (Ubuntu + RTX 4060 8 GB) |
+| **Windows 10/11 (Docker Desktop + WSL2)** | Supported | Supported via WSL2 + NVIDIA GPU | Provided (`setup.ps1`, `compose.yaml`); **Untested in this audit** |
+| **macOS (Apple Silicon / Intel Docker Desktop)** | Supported | Not supported (VoxCPM2 worker requires CUDA) | Provided (`setup.sh`, `compose.yaml`); **Untested in this audit** |
 
 ---
 
-## Optional: Local GPU Voice Cloning Setup (VoxCPM2)
+## CPU vs. GPU Setup
 
-System voices (**Microsoft Edge Neural**: Piseth/Sreymom for Khmer, Aria/Guy for English) work immediately inside Docker with no GPU needed.
+### CPU Mode (Default — No GPU Required)
+Runs Whisper (`int8`), offline Meta NLLB-200, Demucs audio cleaning, and Microsoft Edge Neural voices entirely inside Docker:
+```bash
+./scripts/setup.sh
+```
 
-To enable **Custom Voice Cloning** (in both Video Dubbing and English/Khmer Text-to-Speech Studio), run the VoxCPM2 GPU worker on the host machine:
+### NVIDIA GPU Mode (Optional — Enables VoxCPM2 Custom Voice Cloning)
+Two options are supported (details in [docs/GPU_SETUP.md](docs/GPU_SETUP.md)):
 
-1. Create the isolated Conda environment on your host:
+1. **Docker GPU Mode** (requires `nvidia-container-toolkit`):
+   ```bash
+   ./scripts/setup.sh --gpu
+   # or directly:
+   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+   ```
+2. **Host Conda GPU Worker** (verified live on Ubuntu + RTX 4060 without needing NVIDIA Container Toolkit):
    ```bash
    conda create -n voxcpm-bench python=3.11 -y
    conda activate voxcpm-bench
-   pip install voxcpm fastapi uvicorn psutil soundfile numpy torch
-   ```
-
-2. Ensure your `.env` matches the Docker host gateway URL (already set in `.env.example`):
-   ```env
-   VOXCPM_WORKER_ENABLED=true
-   VOXCPM_WORKER_URL=http://host.docker.internal:8002
-   ```
-
-3. Start the GPU worker in a terminal:
-   ```bash
-   chmod +x scripts/run_voxcpm_worker.sh
+   pip install voxcpm fastapi uvicorn psutil soundfile numpy torch huggingface-hub
    ./scripts/run_voxcpm_worker.sh
    ```
 
-4. Check **Settings → System Status** in the Web UI — **Voice Cloning Worker** will switch to **Online**, and custom cloned voices will become selectable for Khmer & English synthesis.
-
 ---
 
-## Optional: Cloud AI Translation Keys
+## AI Models & Pre-Downloading
 
-All translation works offline out of the box using local **Meta NLLB-200** (`facebook/nllb-200-distilled-600M`, cached in Docker volume `khmerdub_model_cache`).
-
-To use faster/higher-quality cloud translation (**Google Gemini**, **DeepSeek**, **Groq**, **OpenRouter**, **OpenAI**, **Anthropic Claude**):
-
-1. Open [http://localhost:5173](http://localhost:5173) → **Settings → AI Translation & APIs**.
-2. Paste your API key and click **Save Credentials** & **Test Connection**.
-3. Keys are encrypted at rest inside `data/.secrets/credentials.enc` (never committed to Git).
-
----
-
-## Development & Testing
-
-All backend and frontend verification commands run inside Docker:
+Models download automatically on first use and persist across container restarts (never bundled into Git or Docker images). To pre-download models ahead of time:
 
 ```bash
-# View container status & logs
+# Core models (Whisper + Meta NLLB-200 + Demucs)
+./scripts/download-models.sh
+
+# Include optional VoxCPM2 (~4.8 GB)
+./scripts/download-models.sh --all
+```
+
+See [docs/MODEL_MANAGEMENT.md](docs/MODEL_MANAGEMENT.md) for model sources, download sizes, storage locations, and licenses.
+
+---
+
+## Common Management Commands
+
+```bash
+# Start / Stop (stopping preserves database, media, and cached models)
+./scripts/start.sh               # or: docker compose up -d
+./scripts/stop.sh                # or: docker compose down
+
+# Start / Stop with Docker GPU override
+./scripts/start.sh --gpu         # or: docker compose -f compose.yaml -f compose.gpu.yaml up -d
+./scripts/stop.sh --gpu
+
+# Diagnostics & Health
+./scripts/doctor.sh              # Windows: .\scripts\doctor.ps1
 docker compose ps
 docker compose logs -f backend
 
-# Run full backend pytest suite inside Docker
+# Restart / Rebuild / Update
+docker compose restart
+docker compose up -d --build
+./scripts/update.sh
+
+# Complete Uninstall (PERMANENTLY deletes containers, images, and cached model volume; data/ stays unless removed manually)
+docker compose down --rmi local -v
+```
+
+---
+
+## Testing & Verification
+
+All tests run inside Docker:
+
+```bash
+# Full backend pytest suite
 docker compose exec -T backend pytest -v
 
-# Run frontend TypeScript check and production build inside Docker
+# Frontend TypeScript check & production build
 docker compose exec -T frontend sh -c "npm run typecheck && npm run build"
 
-# Stop containers (preserves database & model cache)
-docker compose down
+# Check Alembic migration head
+docker compose exec -T backend alembic heads
 ```
 
 ---
@@ -141,51 +179,50 @@ docker compose down
 
 ```text
 KhmerDub-AI/
-├── backend/
-│   ├── app/
-│   │   ├── api/            # FastAPI routes (projects, toolkit, voices, tts, settings)
-│   │   ├── core/           # Config, storage boundaries, startup job recovery
-│   │   ├── models/         # SQLAlchemy ORM models
-│   │   ├── schemas/        # Pydantic request/response contracts
-│   │   ├── services/       # Whisper ASR, NLLB/LLM translation, TTS, Dubbing & FFmpeg
-│   │   └── workers/        # Background pipeline workers
-│   ├── alembic/            # SQLite schema migrations
-│   ├── tests/              # Pytest unit & integration tests
-│   └── Dockerfile
-├── frontend/
-│   ├── src/                # React + Vite + TypeScript UI
-│   └── Dockerfile
-├── data/                   # Runtime media, SQLite DB, logs, encrypted keys (gitignored)
-├── fonts/                  # Bundled Khmer fonts for subtitle burn-in
-├── scripts/
-│   └── run_voxcpm_worker.sh # Portable host launcher for VoxCPM2 GPU worker
-├── docs/                   # Architecture, changelog, roadmap, development notes
-├── compose.yaml            # Docker Compose service orchestration
-├── compose.audio-cleaning.yaml # Optional Demucs BGM separation override
-├── .env.example            # Safe template environment file
-├── AGENTS.md               # Repository engineering rules
+├── backend/              # FastAPI API, SQLAlchemy models, AI/FFmpeg services, Alembic, pytest suite
+├── frontend/             # React + Vite + TypeScript UI
+├── docker/               # Additional Dockerfiles (voxcpm.Dockerfile)
+├── scripts/              # Automated setup, doctor, start/stop/update, model downloader & GPU worker
+├── fonts/                # Bundled Khmer fonts for subtitle burn-in
+├── data/                 # Persistent runtime storage: SQLite DB, uploads, projects, voices, logs (gitignored)
+├── docs/                 # Detailed installation, GPU, model, config, API, architecture & troubleshooting guides
+├── .github/              # GitHub Actions CI workflow, issue & PR templates
+├── compose.yaml          # Default cross-platform Docker Compose stack
+├── compose.gpu.yaml      # Optional NVIDIA GPU Docker Compose override (VoxCPM2 service)
+├── .env.example          # Documented environment variable template
+├── CONTRIBUTING.md       # Contributor guidelines
+├── SECURITY.md           # Threat model & vulnerability reporting
 └── README.md
 ```
 
 ---
 
-## Troubleshooting
+## Privacy, Security & Known Limitations
 
-- **First run takes longer**: On first transcription or offline translation, `faster-whisper` and Meta `nllb-200-distilled-600M` download weights once into the persistent Docker volume `khmerdub_model_cache`. Subsequent runs are fast.
-- **Database setup**: SQLite (`/app/data/khmerdub.db`) and required tables/folders initialize automatically when the `backend` container starts (`init_db()`). No manual migration step is needed on a fresh clone.
-- **Custom Voice Cloning shows `Offline`**: Make sure your GPU worker is running on the host via `./scripts/run_voxcpm_worker.sh` on port `8002` and `VOXCPM_WORKER_URL=http://host.docker.internal:8002` is set in `.env`. System voices (Edge Neural Khmer & English) work without the GPU worker.
-- **Audio/Demucs BGM separation image (optional)**:
-  ```bash
-  docker compose -f compose.yaml -f compose.audio-cleaning.yaml up -d --build
-  ```
+- **Local-First Processing**: Video/audio processing, Whisper ASR, offline NLLB-200 translation, Demucs separation, and VoxCPM2 cloning run locally on your machine.
+- **External Services Used When Enabled**: Microsoft Edge Neural TTS (`edge-tts`) calls Microsoft's online speech endpoints; optional Cloud LLM translation sends segment text to whichever provider you configure in Settings; Hugging Face is contacted only when downloading uncached model weights.
+- **Single-User Local Threat Model**: Do not expose ports `8000`, `5173`, or `8002` directly to the public internet without an authenticated reverse proxy. See [SECURITY.md](SECURITY.md).
+- **Third-Party Model Licenses**:
+  - **Meta NLLB-200** (`facebook/nllb-200-distilled-600M`): **CC BY-NC 4.0** (non-commercial). Use a Cloud LLM provider for commercial translation.
+  - **OpenBMB VoxCPM2** (`openbmb/VoxCPM2`), **Faster-Whisper / OpenAI Whisper**, and **Meta Demucs** remain subject to their respective upstream licenses and attribution terms. Model weights are not redistributed in this repository.
 
 ---
 
-## Further Documentation
+## Detailed Documentation
 
+- [Installation Guide (Linux, Windows, macOS)](docs/INSTALLATION.md)
+- [GPU & VoxCPM2 Setup](docs/GPU_SETUP.md)
+- [AI Model Management & Licenses](docs/MODEL_MANAGEMENT.md)
+- [Environment Configuration Reference](docs/CONFIGURATION.md)
+- [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
+- [API Reference Overview](docs/API.md)
 - [System Architecture](docs/ARCHITECTURE.md)
 - [Development Guide](docs/DEVELOPMENT.md)
-- [Project Roadmap](docs/ROADMAP.md)
-- [Changelog](docs/CHANGELOG.md)
-- [AI Agent Rules](AGENTS.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
 
+---
+
+## License
+
+No open-source license file (`LICENSE`) has been selected yet for the KhmerDub AI application source code. Please check with the repository maintainer before redistributing or deploying commercially.

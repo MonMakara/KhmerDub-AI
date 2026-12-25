@@ -524,7 +524,7 @@ export const api = {
       color?: string;
     }
   ): Promise<ProjectSpeaker> {
-    const res = await fetch(`${API_BASE}/projects/${projectId}/speakers/${speakerLabel}`, {
+    const res = await fetch(`${API_BASE}/projects/${projectId}/speakers/${encodeURIComponent(speakerLabel)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -831,7 +831,7 @@ export const api = {
   async deleteTranslationCredentials(
     provider: string
   ): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${API_BASE}/translation/credentials/${provider}`, {
+    const res = await fetch(`${API_BASE}/translation/credentials/${encodeURIComponent(provider)}`, {
       method: 'DELETE',
     });
     if (!res.ok) {
@@ -1288,7 +1288,7 @@ export const api = {
   },
 
   getToolkitExportUrl(taskId: string, format: string): string {
-    return `${API_BASE}/toolkit/tasks/${taskId}/export/${format}`;
+    return `${API_BASE}/toolkit/tasks/${taskId}/export/${encodeURIComponent(format)}`;
   },
 
   // Standalone Text-to-Speech Studio API methods (Phase 13E.3)
@@ -1390,7 +1390,7 @@ export const api = {
   },
 
   getToolkitTTSExportUrl(taskId: string, format: string): string {
-    return `${API_BASE}/toolkit/tts/tasks/${taskId}/export?format=${format}`;
+    return `${API_BASE}/toolkit/tts/tasks/${taskId}/export?format=${encodeURIComponent(format)}`;
   },
 
   async parseTranscriptToAudio(content: string, filename?: string): Promise<any> {

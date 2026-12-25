@@ -167,6 +167,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                   }`}
                   aria-label={item.label}
+                  title={isCollapsed ? item.label : undefined}
                 >
                   <Icon
                     className={`w-5 h-5 shrink-0 ${

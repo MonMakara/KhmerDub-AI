@@ -1,6 +1,7 @@
 from app.database.session import Base
 from app.models.project import (
     Project,
+    ProjectSpeaker,
     Video,
     TranscriptSegment,
     TranslationSegment,
@@ -19,6 +20,7 @@ from app.models.toolkit import (
 __all__ = [
     "Base",
     "Project",
+    "ProjectSpeaker",
     "Video",
     "TranscriptSegment",
     "TranslationSegment",

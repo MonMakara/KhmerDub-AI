@@ -544,7 +544,12 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({
               const isEditing = editingId === seg.id;
               const isSaving = savingId === seg.id;
               const isRetranslating = retranslatingId === seg.id;
-              const isActive = activeSegmentId === seg.id;
+              const isActive =
+                Boolean(activeSegmentId) &&
+                (activeSegmentId === seg.id ||
+                  activeSegmentId === seg.transcript_segment_id ||
+                  (transcriptSeg && activeSegmentId === transcriptSeg.id) ||
+                  (Array.isArray(seg.source_segment_ids) && seg.source_segment_ids.includes(activeSegmentId as string)));
               const isSelected =
                 Boolean(selectedSegmentId) &&
                 (selectedSegmentId === seg.id ||
@@ -774,7 +779,7 @@ export const TranslationTab: React.FC<TranslationTabProps> = ({
             setModalSegment(null);
           }}
           targetDuration={
-            modalSegment.end_time && modalSegment.start_time
+            modalSegment.end_time != null && modalSegment.start_time != null
               ? modalSegment.end_time - modalSegment.start_time
               : undefined
           }

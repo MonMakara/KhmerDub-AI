@@ -248,8 +248,8 @@ class DubbingPipeline:
                     else:
                         try:
                             meta = self.exporter.video_processor.get_metadata(video_path)
-                            res_x = meta.get("width") or 1920
-                            res_y = meta.get("height") or 1080
+                            res_x = getattr(meta, "width", None) or (meta.get("width") if isinstance(meta, dict) else None) or 1920
+                            res_y = getattr(meta, "height", None) or (meta.get("height") if isinstance(meta, dict) else None) or 1080
                         except Exception:
                             res_x, res_y = (1920, 1080)
 

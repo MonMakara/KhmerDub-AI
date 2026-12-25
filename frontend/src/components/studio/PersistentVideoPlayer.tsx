@@ -184,15 +184,21 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
               onClick={() => setIsCollapsed(!isCollapsed)}
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition"
               title={isCollapsed ? 'Expand Preview' : 'Collapse Preview'}
+              aria-label={isCollapsed ? 'Expand Preview' : 'Collapse Preview'}
             >
               {isCollapsed ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
 
-        {/* Video Canvas */}
-        {!isCollapsed && (
-          <div className="relative aspect-video max-h-[360px] bg-black flex items-center justify-center group mx-auto">
+        {/* Video Canvas (keep <video> mounted when collapsed so playback & seeking stay intact) */}
+        <div
+          className={
+            isCollapsed
+              ? 'hidden'
+              : 'relative aspect-video max-h-[360px] bg-black flex items-center justify-center group mx-auto'
+          }
+        >
             <video
               ref={videoRef}
               src={videoSrc}
@@ -214,6 +220,7 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
             {!isPlaying && (
               <button
                 onClick={togglePlay}
+                aria-label="Play video"
                 className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-indigo-600/90 text-white flex items-center justify-center shadow-lg hover:scale-105 transition transform"
               >
                 <Play className="w-6 h-6 ml-0.5" />
@@ -285,8 +292,7 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
                 </div>
               </div>
             )}
-          </div>
-        )}
+        </div>
 
         {/* Custom Transport Controls Bar */}
         <div className="px-4 py-3 bg-slate-900/90 space-y-2 border-t border-slate-800/80">
@@ -294,6 +300,7 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
           <div className="flex items-center gap-2">
             <input
               type="range"
+              aria-label="Seek video timeline"
               min={0}
               max={duration || 100}
               step={0.05}
@@ -309,7 +316,8 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
               <button
                 onClick={togglePlay}
                 className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition shadow-sm"
-                title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                title={isPlaying ? 'Pause' : 'Play'}
+                aria-label={isPlaying ? 'Pause video' : 'Play video'}
               >
                 {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
               </button>
@@ -322,6 +330,7 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
                 }}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
                 title="Restart"
+                aria-label="Restart video"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
@@ -330,6 +339,8 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
               <div className="flex items-center gap-1.5 ml-1">
                 <button
                   onClick={toggleMute}
+                  title={isMuted || volume === 0 ? 'Unmute' : 'Mute'}
+                  aria-label={isMuted || volume === 0 ? 'Unmute video' : 'Mute video'}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
                 >
                   {isMuted || volume === 0 ? (
@@ -340,6 +351,7 @@ export const PersistentVideoPlayer = forwardRef<VideoPlayerRef, PersistentVideoP
                 </button>
                 <input
                   type="range"
+                  aria-label="Volume"
                   min={0}
                   max={1}
                   step={0.05}

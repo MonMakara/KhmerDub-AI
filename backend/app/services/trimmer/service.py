@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -199,10 +200,20 @@ class TrimmerService:
             "-f", "s16le",
             "-",
         ]
+        proc = None
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             raw, _ = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            if proc is not None:
+                proc.kill()
+                proc.communicate()
+            logger.warning("FFmpeg waveform extraction timed out for %s", media_path)
+            return [0.0] * num_peaks
         except Exception as e:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
             logger.warning("Error running FFmpeg for waveform peaks: %s", e)
             return [0.0] * num_peaks
 
@@ -439,14 +450,39 @@ class TrimmerService:
             output_filename,
         )
 
+        proc = None
+        deadline = time.monotonic() + timeout_seconds
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+            while proc.poll() is None:
+                if is_trim_cancelled(safe_task_id):
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    output_file_path.unlink(missing_ok=True)
+                    raise MediaTrimmingError("Trimming operation was cancelled by user.")
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    proc.communicate()
+                    output_file_path.unlink(missing_ok=True)
+                    raise MediaTrimmingError(f"Trimming timed out after {timeout_seconds} seconds.")
+                time.sleep(0.1)
+            stdout, stderr = proc.communicate(timeout=5)
+        except MediaTrimmingError:
+            raise
         except subprocess.TimeoutExpired:
-            proc.kill()
+            if proc is not None:
+                proc.kill()
+                proc.communicate()
             output_file_path.unlink(missing_ok=True)
             raise MediaTrimmingError(f"Trimming timed out after {timeout_seconds} seconds.")
         except Exception as e:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
             output_file_path.unlink(missing_ok=True)
             raise MediaTrimmingError(f"Subprocess execution error: {e}") from e
 

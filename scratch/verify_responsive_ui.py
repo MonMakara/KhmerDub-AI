@@ -8,7 +8,10 @@ import urllib.request
 PORT = 4444
 BASE_URL = "http://localhost:5173"
 API_URL = "http://localhost:8000/api"
-SCREENSHOT_DIR = "/home/mark/.gemini/antigravity/brain/00069874-5a3b-47fe-88e9-e5ebce397acc/screenshots"
+SCREENSHOT_DIR = os.environ.get(
+    "SCREENSHOT_DIR",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "temp", "screenshots"),
+)
 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
 

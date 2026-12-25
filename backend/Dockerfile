@@ -22,9 +22,9 @@ ENV PIP_DEFAULT_TIMEOUT=1000
 # Pre-install CPU-only PyTorch (~180 MB) to avoid downloading 2.5+ GB of unnecessary NVIDIA CUDA wheels
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0"
 
-# Install remaining Python dependencies
+# Install remaining Python dependencies (keep CPU PyTorch index prioritized)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
 # Isolated audio cleaning environment for Demucs speech/music separation
 RUN python -m venv --system-site-packages /opt/audio-cleaning-env \

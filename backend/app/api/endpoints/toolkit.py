@@ -974,24 +974,32 @@ async def extract_audio_from_video(
             input_dir = get_toolkit_task_input_dir(task_id)
             source_path = input_dir / clean_name
             source_filename = clean_name
+            max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+            written_bytes = 0
 
             try:
                 with open(source_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
+                    while chunk := await file.read(1024 * 1024):
+                        written_bytes += len(chunk)
+                        if written_bytes > max_bytes:
+                            buffer.close()
+                            delete_toolkit_task_storage(task_id)
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"File exceeds maximum allowed upload size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+                            )
+                        buffer.write(chunk)
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.error("Failed to write uploaded video: %s", e)
                 raise HTTPException(status_code=500, detail=f"Failed to save uploaded file: {e}")
+            finally:
+                await file.close()
 
             if not source_path.exists() or source_path.stat().st_size == 0:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
-
-            max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-            if source_path.stat().st_size > max_bytes:
                 delete_toolkit_task_storage(task_id)
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File exceeds maximum allowed upload size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
-                )
+                raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
 
         # Probe video container and verify audio track existence
         try:
@@ -1255,24 +1263,32 @@ async def transcribe_media(
             input_dir = get_toolkit_task_input_dir(task_id)
             source_path = input_dir / clean_name
             source_filename = clean_name
+            max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+            written_bytes = 0
 
             try:
                 with open(source_path, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
+                    while chunk := await file.read(1024 * 1024):
+                        written_bytes += len(chunk)
+                        if written_bytes > max_bytes:
+                            buffer.close()
+                            delete_toolkit_task_storage(task_id)
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"File exceeds maximum allowed upload size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+                            )
+                        buffer.write(chunk)
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.error("Failed to write uploaded media: %s", e)
                 raise HTTPException(status_code=500, detail=f"Failed to save uploaded file: {e}")
+            finally:
+                await file.close()
 
             if not source_path.exists() or source_path.stat().st_size == 0:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
-
-            max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-            if source_path.stat().st_size > max_bytes:
                 delete_toolkit_task_storage(task_id)
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File exceeds maximum allowed upload size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
-                )
+                raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
 
         # Step B: Probe media audio stream
         try:
@@ -3573,12 +3589,22 @@ def _handle_transcript_to_text(
     input_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    stem = Path(source_filename).stem or f"transcript_{task_id[:8]}"
+    raw_name = Path(source_filename).name
+    safe_source_filename = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_name).lstrip(".")
+    if not safe_source_filename or safe_source_filename in (".", ".."):
+        safe_source_filename = f"transcript_{task_id[:8]}.srt"
+    source_filename = safe_source_filename
+    stem = Path(safe_source_filename).stem or f"transcript_{task_id[:8]}"
+    resolved_input_dir = input_dir.resolve()
     if content:
-        src_input_path = input_dir / source_filename
+        src_input_path = (input_dir / safe_source_filename).resolve()
+        if not src_input_path.is_relative_to(resolved_input_dir):
+            raise HTTPException(status_code=400, detail="Invalid transcript filename.")
         src_input_path.write_text(content, encoding="utf-8")
     else:
-        src_input_path = input_dir / f"{stem}.json"
+        src_input_path = (input_dir / f"{stem}.json").resolve()
+        if not src_input_path.is_relative_to(resolved_input_dir):
+            raise HTTPException(status_code=400, detail="Invalid transcript filename.")
         src_input_path.write_text(
             json.dumps(
                 [
@@ -3707,9 +3733,15 @@ async def upload_and_convert_transcript_to_text(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file uploaded.")
 
-    bytes_data = await file.read()
+    max_text_bytes = 10 * 1024 * 1024  # 10 MB cap for subtitle/transcript text uploads
+    try:
+        bytes_data = await file.read(max_text_bytes + 1)
+    finally:
+        await file.close()
     if not bytes_data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(bytes_data) > max_text_bytes:
+        raise HTTPException(status_code=413, detail="Uploaded transcript file exceeds 10 MB maximum size.")
 
     try:
         content = bytes_data.decode("utf-8")
@@ -4054,13 +4086,28 @@ def execute_media_trim_task(
     s_proj_id = None
     filename = "media"
 
-    if cached_upload_path and Path(cached_upload_path).exists():
-        c_path = Path(cached_upload_path)
-        filename = c_path.name
-        task_input_dir.mkdir(parents=True, exist_ok=True)
-        media_path = task_input_dir / filename
-        shutil.copy2(c_path, media_path)
-        src_type = "upload"
+    if cached_upload_path:
+        perm_upload_dir = (settings.TEMP_DIR / "trimmer_uploads").resolve()
+        raw_c_path = Path(cached_upload_path)
+        if raw_c_path.is_symlink():
+            raise HTTPException(status_code=400, detail="Invalid cached upload path.")
+        c_path = raw_c_path.resolve()
+        if not c_path.is_relative_to(perm_upload_dir):
+            raise HTTPException(status_code=400, detail="Invalid cached upload path outside trimmer upload directory.")
+        if c_path.exists() and c_path.is_file():
+            filename = re.sub(r"[^a-zA-Z0-9._-]", "_", c_path.name) or "media"
+            task_input_dir.mkdir(parents=True, exist_ok=True)
+            media_path = task_input_dir / filename
+            shutil.copy2(c_path, media_path)
+            src_type = "upload"
+        else:
+            media_path, filename, src_type, s_task_id, s_proj_id = _resolve_trimmer_media_file(
+                db=db,
+                file=file,
+                source_task_id=source_task_id,
+                source_project_id=source_project_id,
+                dest_dir=task_input_dir,
+            )
     else:
         media_path, filename, src_type, s_task_id, s_proj_id = _resolve_trimmer_media_file(
             db=db,
@@ -4151,11 +4198,14 @@ def get_video_trimmer_thumbnails(
     """Generate thumbnail frames for video trimming timeline."""
     try:
         if req.cached_upload_path:
-            c_path = Path(req.cached_upload_path).resolve()
+            raw_c_path = Path(req.cached_upload_path)
             perm_upload_dir = (settings.TEMP_DIR / "trimmer_uploads").resolve()
-            if c_path.exists() and (perm_upload_dir in c_path.parents or c_path == perm_upload_dir or c_path.is_file()):
-                thumbs = trimmer_service.extract_video_thumbnails(c_path, count=req.count)
-                return {"thumbnails": thumbs}
+            if not raw_c_path.is_symlink():
+                c_path = raw_c_path.resolve()
+                if c_path.exists() and c_path.is_file() and c_path.is_relative_to(perm_upload_dir):
+                    thumbs = trimmer_service.extract_video_thumbnails(c_path, count=req.count)
+                    return {"thumbnails": thumbs}
+            raise HTTPException(status_code=400, detail="Invalid cached upload path.")
 
         media_path, _, _, _, _ = _resolve_trimmer_media_file(
             db=db,

@@ -226,10 +226,17 @@ async def create_voice_profile(
                 logger.warning(f"Failed to remove temp file {temp_file}: {e}")
 
 
+def _safe_profile_id(profile_id: str) -> str:
+    try:
+        return sanitize_profile_id(profile_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/{profile_id}", response_model=VoiceProfileResponse)
 def get_voice_profile(profile_id: str, db: Session = Depends(get_db)) -> VoiceProfileResponse:
     """Retrieve details of a single custom voice profile."""
-    safe_id = sanitize_profile_id(profile_id)
+    safe_id = _safe_profile_id(profile_id)
     profile = db.query(VoiceProfile).filter(VoiceProfile.id == safe_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Voice profile not found.")
@@ -243,7 +250,7 @@ def update_voice_profile(
     db: Session = Depends(get_db),
 ) -> VoiceProfileResponse:
     """Rename or update metadata for a voice profile."""
-    safe_id = sanitize_profile_id(profile_id)
+    safe_id = _safe_profile_id(profile_id)
     profile = db.query(VoiceProfile).filter(VoiceProfile.id == safe_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Voice profile not found.")
@@ -281,7 +288,7 @@ def delete_voice_profile(
     Safely delete a custom voice profile and its normalized reference recording.
     Storage deletion is strictly isolated from project assets and models.
     """
-    safe_id = sanitize_profile_id(profile_id)
+    safe_id = _safe_profile_id(profile_id)
     profile = db.query(VoiceProfile).filter(VoiceProfile.id == safe_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Voice profile not found.")
@@ -314,7 +321,7 @@ def stream_reference_audio(
     db: Session = Depends(get_db),
 ):
     """Stream normalized reference audio for in-browser preview."""
-    safe_id = sanitize_profile_id(profile_id)
+    safe_id = _safe_profile_id(profile_id)
     profile = db.query(VoiceProfile).filter(VoiceProfile.id == safe_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Voice profile not found.")

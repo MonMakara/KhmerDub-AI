@@ -24,16 +24,40 @@ ENV_VAR_MAPPING = {
 }
 
 
+def _write_secret_file_atomic(target: Path, payload: bytes) -> None:
+    """Write sensitive file atomically with strict 0o600 permissions from creation."""
+    SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        SECRETS_DIR.chmod(0o700)
+    except OSError:
+        pass
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+        try:
+            target.chmod(0o600)
+        except OSError:
+            pass
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _get_or_create_cipher() -> Fernet:
     """Retrieve or initialize encryption key for credential storage."""
     SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        SECRETS_DIR.chmod(0o700)
+    except OSError:
+        pass
     if not KEY_FILE.exists():
         key = Fernet.generate_key()
-        KEY_FILE.write_bytes(key)
-        try:
-            KEY_FILE.chmod(0o600)
-        except OSError:
-            pass
+        _write_secret_file_atomic(KEY_FILE, key)
     else:
         key = KEY_FILE.read_bytes().strip()
     return Fernet(key)
@@ -54,15 +78,10 @@ def _load_stored_credentials() -> Dict[str, Any]:
 
 
 def _save_stored_credentials(data: Dict[str, Any]) -> None:
-    """Encrypt and write credentials dictionary to disk."""
-    SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    """Encrypt and write credentials dictionary atomically to disk."""
     cipher = _get_or_create_cipher()
     encrypted_data = cipher.encrypt(json.dumps(data).encode("utf-8"))
-    CREDENTIALS_FILE.write_bytes(encrypted_data)
-    try:
-        CREDENTIALS_FILE.chmod(0o600)
-    except OSError:
-        pass
+    _write_secret_file_atomic(CREDENTIALS_FILE, encrypted_data)
 
 
 def get_api_key(provider: str) -> Optional[str]:
@@ -178,15 +197,29 @@ def save_api_key(
     base_url: Optional[str] = None,
     model: Optional[str] = None,
 ) -> None:
-    """Securely encrypt and store an API key and optional configuration."""
+    """Securely encrypt and store an API key and optional configuration.
+
+    If api_key is empty while base_url or model is being updated for an already-configured
+    provider, preserves the existing stored API key instead of deleting it.
+    """
     p_norm = (provider or "").strip().lower()
     clean_key = (api_key or "").strip()
-    if not clean_key:
-        remove_api_key(p_norm)
-        return
 
     creds = _load_stored_credentials()
     existing = creds.get(p_norm)
+    existing_key = (
+        existing.get("api_key")
+        if isinstance(existing, dict)
+        else (existing if isinstance(existing, str) else None)
+    )
+
+    if not clean_key:
+        if (base_url is not None or model is not None) and existing_key:
+            clean_key = str(existing_key).strip()
+        else:
+            remove_api_key(p_norm)
+            return
+
     if isinstance(existing, dict):
         record = dict(existing)
         record["api_key"] = clean_key

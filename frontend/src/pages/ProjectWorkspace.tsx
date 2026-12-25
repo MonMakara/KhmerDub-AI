@@ -514,13 +514,26 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       setPreviewingVoice(`${provider}-${voice}`);
       const blob = await api.previewVoice(provider, voice);
       const url = URL.createObjectURL(blob);
-      setPreviewAudioUrl(url);
+      setPreviewAudioUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) {
+          URL.revokeObjectURL(prev);
+        }
+        return url;
+      });
     } catch (err: any) {
       alert(`Voice preview failed: ${err.message}`);
     } finally {
       setPreviewingVoice(null);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioUrl && previewAudioUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(previewAudioUrl);
+      }
+    };
+  }, [previewAudioUrl]);
 
   const handleGenerateAllSpeech = async () => {
     setIsGeneratingVoice(true);
@@ -901,7 +914,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
             setActiveAIModalSegment(null);
           }}
           targetDuration={
-            activeAIModalSegment.end_time && activeAIModalSegment.start_time
+            activeAIModalSegment.end_time != null && activeAIModalSegment.start_time != null
               ? activeAIModalSegment.end_time - activeAIModalSegment.start_time
               : undefined
           }

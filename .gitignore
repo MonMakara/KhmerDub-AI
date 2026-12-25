@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+.venv/
+venv/
 .pytest_cache/
 .coverage
 htmlcov/
@@ -20,6 +22,7 @@ yarn-error.log*
 
 # Environment files
 .env
+.env.*
 !.env.example
 
 # Data and generated files

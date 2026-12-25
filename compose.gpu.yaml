@@ -1,0 +1,50 @@
+# Optional NVIDIA GPU Override — runs VoxCPM2 Voice Cloning inside Docker
+# Requires NVIDIA GPU (6+ GB VRAM) + NVIDIA Container Toolkit on the host.
+# Usage:
+#   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+
+services:
+  voxcpm:
+    image: khmerdub-ai-voxcpm
+    build:
+      context: .
+      dockerfile: docker/voxcpm.Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${VOXCPM_PORT:-8002}:8002"
+    volumes:
+      - ./data:/app/data
+      - ./backend/app/services/voice:/app/backend/app/services/voice:ro
+      - model_cache:/root/.cache
+    env_file:
+      - .env
+    environment:
+      - TZ=${TIMEZONE:-Asia/Phnom_Penh}
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app:/app/backend
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+      - VOXCPM_HOST=0.0.0.0
+      - VOXCPM_PORT=8002
+      - VOXCPM_MODEL_ID=${VOXCPM_MODEL_ID:-openbmb/VoxCPM2}
+      - VOXCPM_AUTO_DOWNLOAD=${VOXCPM_AUTO_DOWNLOAD:-true}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  backend:
+    environment:
+      - VOXCPM_WORKER_ENABLED=true
+      - VOXCPM_WORKER_URL=http://voxcpm:8002
+    depends_on:
+      voxcpm:
+        condition: service_healthy

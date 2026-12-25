@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
-import { Dashboard } from './pages/Dashboard';
-import { Projects } from './pages/Projects';
-import { Settings } from './pages/Settings';
-import { VoiceStudio } from './pages/VoiceStudio';
-import { MediaToolkit } from './pages/MediaToolkit';
-import { ProjectWorkspace } from './pages/ProjectWorkspace';
 import { api } from './services/api';
 import { HealthResponse, ProjectSummary } from './types';
+
+const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
+const Projects = lazy(() => import('./pages/Projects').then((m) => ({ default: m.Projects })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
+const VoiceStudio = lazy(() => import('./pages/VoiceStudio').then((m) => ({ default: m.VoiceStudio })));
+const MediaToolkit = lazy(() => import('./pages/MediaToolkit').then((m) => ({ default: m.MediaToolkit })));
+const ProjectWorkspace = lazy(() =>
+  import('./pages/ProjectWorkspace').then((m) => ({ default: m.ProjectWorkspace }))
+);
 
 export const App: React.FC = () => {
   const parseHash = () => {
@@ -129,13 +132,13 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [fetchHealth, fetchProjects]);
 
-  // Auto-poll projects when any project is actively processing in background
+  // Auto-poll projects only when any project has an actively running background job
+  const hasActiveProjects = projects.some((p) =>
+    ['transcribing', 'translating', 'generating_voice', 'synchronizing', 'exporting'].includes(
+      p.status
+    )
+  );
   useEffect(() => {
-    const hasActiveProjects = projects.some((p) =>
-      ['uploaded', 'audio_extracted', 'transcribing', 'translating', 'generating_voice', 'synchronizing'].includes(
-        p.status
-      )
-    );
     if (!hasActiveProjects) return;
 
     const interval = setInterval(() => {
@@ -143,7 +146,7 @@ export const App: React.FC = () => {
     }, 3000);
 
     return () => clearInterval(interval);
-  }, [projects, fetchProjects]);
+  }, [hasActiveProjects, fetchProjects]);
 
   const handleCreateProject = async (title: string): Promise<string> => {
     const created = await api.createProject(title);
@@ -205,44 +208,52 @@ export const App: React.FC = () => {
 
         {/* Scrollable Page Body */}
         <main id="main-scroll-container" className="flex-1 overflow-y-auto p-3.5 sm:p-6 md:p-8">
-          {currentTab === 'dashboard' && (
-            <Dashboard
-              health={health}
-              projects={projects}
-              onCreateProject={handleCreateProject}
-              onNavigateProjects={() => handleTabChange('projects')}
-              onSelectProject={handleSelectProject}
-              onRefresh={fetchProjects}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-20 text-sm text-slate-500">
+                Loading workspace...
+              </div>
+            }
+          >
+            {currentTab === 'dashboard' && (
+              <Dashboard
+                health={health}
+                projects={projects}
+                onCreateProject={handleCreateProject}
+                onNavigateProjects={() => handleTabChange('projects')}
+                onSelectProject={handleSelectProject}
+                onRefresh={fetchProjects}
+              />
+            )}
 
-          {currentTab === 'projects' && !selectedProjectId && (
-            <Projects
-              projects={projects}
-              loading={projectsLoading}
-              onCreateProject={handleCreateProject}
-              onRefresh={fetchProjects}
-              onSelectProject={handleSelectProject}
-            />
-          )}
+            {currentTab === 'projects' && !selectedProjectId && (
+              <Projects
+                projects={projects}
+                loading={projectsLoading}
+                onCreateProject={handleCreateProject}
+                onRefresh={fetchProjects}
+                onSelectProject={handleSelectProject}
+              />
+            )}
 
-          {currentTab === 'projects' && selectedProjectId && (
-            <ProjectWorkspace
-              projectId={selectedProjectId}
-              onBack={() => {
-                setSelectedProjectId(null);
-                window.location.hash = 'projects';
-                fetchProjects();
-              }}
-              onProjectUpdated={fetchProjects}
-            />
-          )}
+            {currentTab === 'projects' && selectedProjectId && (
+              <ProjectWorkspace
+                projectId={selectedProjectId}
+                onBack={() => {
+                  setSelectedProjectId(null);
+                  window.location.hash = 'projects';
+                  fetchProjects();
+                }}
+                onProjectUpdated={fetchProjects}
+              />
+            )}
 
-          {currentTab === 'toolkit' && <MediaToolkit projects={projects} />}
+            {currentTab === 'toolkit' && <MediaToolkit projects={projects} />}
 
-          {currentTab === 'voices' && <VoiceStudio />}
+            {currentTab === 'voices' && <VoiceStudio />}
 
-          {currentTab === 'settings' && <Settings health={health} />}
+            {currentTab === 'settings' && <Settings health={health} />}
+          </Suspense>
         </main>
       </div>
     </div>

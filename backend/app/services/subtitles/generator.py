@@ -369,7 +369,13 @@ def generate_ass(
         start_str = format_timestamp_ass(cue.start_time)
         end_str = format_timestamp_ass(cue.end_time)
         wrapped_text = wrap_khmer_cue_text(cue.text)
-        text_escaped = wrapped_text.replace("\r\n", r"\N").replace("\n", r"\N")
+        # Escape ASS override braces to prevent user text from injecting ASS styling/control tags
+        text_escaped = (
+            wrapped_text.replace("{", r"\{")
+            .replace("}", r"\}")
+            .replace("\r\n", r"\N")
+            .replace("\n", r"\N")
+        )
         events.append(f"Dialogue: 0,{start_str},{end_str},ViralSubtitle,,0,0,0,,{text_escaped}")
 
     return "\n".join(header + events) + "\n"

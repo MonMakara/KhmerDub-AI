@@ -5,7 +5,12 @@ import time
 import urllib.request
 from pathlib import Path
 
-SCREENSHOTS_DIR = Path("/home/mark/.gemini/antigravity/brain/00069874-5a3b-47fe-88e9-e5ebce397acc/screenshots")
+SCREENSHOTS_DIR = Path(
+    os.environ.get(
+        "SCREENSHOT_DIR",
+        str(Path(__file__).resolve().parents[1] / "data" / "temp" / "screenshots"),
+    )
+)
 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 

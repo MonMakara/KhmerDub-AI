@@ -148,8 +148,18 @@ def _fetch_direct_media_metadata(url: str) -> Dict[str, Any]:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "*/*",
     }
+    def _check_redirect(response: httpx.Response):
+        if response.is_redirect and "location" in response.headers:
+            next_url = str(response.next_request.url) if response.next_request else response.headers["location"]
+            validate_download_url(next_url)
+
     try:
-        with httpx.Client(follow_redirects=True, timeout=10.0, headers=headers) as client:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=10.0,
+            headers=headers,
+            event_hooks={"response": [_check_redirect]},
+        ) as client:
             resp = client.head(url)
             if resp.status_code == 200:
                 cl = resp.headers.get("content-length")

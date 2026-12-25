@@ -5,9 +5,9 @@ RUN apk add --no-cache tzdata
 
 WORKDIR /app
 
-# Install dependencies first for Docker caching
+# Install dependencies reproducibly from package-lock.json with network retry resilience
 COPY package*.json ./
-RUN npm install
+RUN npm ci --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000
 
 # Copy application files
 COPY . .

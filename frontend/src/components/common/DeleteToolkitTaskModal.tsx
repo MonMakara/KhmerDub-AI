@@ -78,6 +78,16 @@ export const DeleteToolkitTaskModal: React.FC<DeleteToolkitTaskModalProps> = ({
         return 'Translation Studio (Transcript)';
       case 'subtitle_converter':
         return 'Subtitle Converter';
+      case 'transcript_to_text':
+        return 'Transcript to Text';
+      case 'audio_cleaning':
+        return 'Audio Cleaning & Separation';
+      case 'video_downloader':
+        return 'Media Downloader';
+      case 'video_trimmer':
+        return 'Video Trimmer';
+      case 'audio_trimmer':
+        return 'Audio Trimmer';
       default:
         return toolType.replace(/_/g, ' ').toUpperCase();
     }

@@ -92,9 +92,13 @@ def preview_voice(payload: VoicePreviewRequest, db: Session = Depends(get_db)):
     # Hash text + voice + emotion prosody to reuse/cache preview file cleanly in temp dir
     cache_key = f"{provider}:{voice}:{req_lang}:{payload.emotion_style}:{payload.pitch}:{payload.rate}:{payload.volume}:{text}"
     text_hash = hashlib.md5(cache_key.encode("utf-8")).hexdigest()[:12]
-    temp_dir = Path(settings.TEMP_DIR)
+    safe_provider = re.sub(r"[^a-zA-Z0-9_-]", "_", provider) or "tts"
+    safe_voice = re.sub(r"[^a-zA-Z0-9_-]", "_", voice)[:48] or "voice"
+    temp_dir = Path(settings.TEMP_DIR).resolve()
     temp_dir.mkdir(parents=True, exist_ok=True)
-    preview_file = temp_dir / f"preview_{provider}_{voice}_{text_hash}.mp3"
+    preview_file = (temp_dir / f"preview_{safe_provider}_{safe_voice}_{text_hash}.mp3").resolve()
+    if not preview_file.is_relative_to(temp_dir):
+        raise HTTPException(status_code=400, detail="Invalid preview target path.")
 
     try:
         if not preview_file.exists() or preview_file.stat().st_size == 0:
@@ -120,7 +124,7 @@ def preview_voice(payload: VoicePreviewRequest, db: Session = Depends(get_db)):
         return FileResponse(
             path=str(preview_file),
             media_type="audio/mpeg",
-            filename=f"preview_{voice}.mp3",
+            filename=f"preview_{safe_voice}.mp3",
             content_disposition_type="inline",
         )
     except TTSError as e:

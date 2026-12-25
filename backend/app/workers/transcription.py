@@ -75,8 +75,8 @@ def process_transcription(project_id: str, job_id: str, db: Optional[Session] = 
 
         # Also save to data/projects/{project_id}/asr_raw.json for persistent reference
         try:
-            asr_dir = Path(settings.PROJECTS_DATA_DIR if hasattr(settings, "PROJECTS_DATA_DIR") else "/app/data/projects") / project_id
-            asr_dir.mkdir(parents=True, exist_ok=True)
+            from app.core.storage import get_project_base_dir
+            asr_dir = get_project_base_dir(project_id)
             (asr_dir / "asr_raw.json").write_text(raw_json_str, encoding="utf-8")
         except Exception as e:
             logger.warning("Could not write asr_raw.json to disk: %s", e)

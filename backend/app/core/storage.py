@@ -70,14 +70,18 @@ def get_project_subtitles_dir(project_id: str) -> Path:
 
 def get_subtitle_file_path(project_id: str, language: str, format: str) -> Path:
     """Return standard path for project-specific subtitle export file."""
-    safe_lang = re.sub(r"[^a-zA-Z0-9_-]", "", language.strip())
-    safe_fmt = re.sub(r"[^a-zA-Z0-9_-]", "", format.strip().lower())
+    safe_lang = re.sub(r"[^a-zA-Z0-9_-]", "", (language or "").strip())
+    safe_fmt = re.sub(r"[^a-zA-Z0-9_-]", "", (format or "").strip().lower())
+    if not safe_lang or not safe_fmt:
+        raise ValueError("Invalid subtitle language or format")
     return get_project_subtitles_dir(project_id) / f"{safe_lang}.{safe_fmt}"
 
 
 def get_audio_segment_path(project_id: str, segment_id: str) -> Path:
     """Return standard persistent path for a synthesized Khmer audio segment."""
-    safe_seg = re.sub(r"[^a-zA-Z0-9_-]", "", segment_id.strip())
+    safe_seg = re.sub(r"[^a-zA-Z0-9_-]", "", (segment_id or "").strip())
+    if not safe_seg:
+        raise ValueError("Invalid segment_id")
     return get_project_generated_audio_dir(project_id) / f"segment_{safe_seg}.mp3"
 
 
@@ -177,20 +181,31 @@ def delete_project_storage(project_id: str) -> Dict[str, Any]:
             except Exception as e:
                 logger.warning(f"Failed to unlink upload file {upload_path}: {e}")
 
-    # 3. Legacy temp files: data/temp/tts_{safe_id}_*.mp3
+    # 2b. Legacy/imported upload files: data/uploads/{safe_id}.*
+    if base_uploads_dir.exists():
+        for legacy_upload in base_uploads_dir.glob(f"{safe_id}.*"):
+            try:
+                if legacy_upload.is_symlink() or legacy_upload.is_file():
+                    legacy_upload.unlink()
+                    deleted_paths.append(str(legacy_upload))
+            except Exception as e:
+                logger.warning(f"Failed to unlink legacy upload file {legacy_upload}: {e}")
+
+    # 3. Legacy temp files: data/temp/tts_{safe_id}_*.mp3 and data/temp/{safe_id}_audio.wav
     temp_dir = settings.TEMP_DIR.resolve()
     if temp_dir.exists():
-        for temp_file in temp_dir.glob(f"tts_{safe_id}_*"):
-            try:
-                # If temp_file is a symlink, unlink the symlink itself, NEVER its target!
-                if temp_file.is_symlink():
-                    temp_file.unlink()
-                    deleted_paths.append(str(temp_file))
-                elif temp_file.is_file():
-                    temp_file.unlink()
-                    deleted_paths.append(str(temp_file))
-            except Exception as e:
-                logger.warning(f"Failed to delete temp file {temp_file}: {e}")
+        for pattern in (f"tts_{safe_id}_*", f"{safe_id}_audio.*"):
+            for temp_file in temp_dir.glob(pattern):
+                try:
+                    # If temp_file is a symlink, unlink the symlink itself, NEVER its target!
+                    if temp_file.is_symlink():
+                        temp_file.unlink()
+                        deleted_paths.append(str(temp_file))
+                    elif temp_file.is_file():
+                        temp_file.unlink()
+                        deleted_paths.append(str(temp_file))
+                except Exception as e:
+                    logger.warning(f"Failed to delete temp file {temp_file}: {e}")
 
     return {
         "project_id": safe_id,

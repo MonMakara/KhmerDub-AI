@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Sparkles,
   Layers,
@@ -84,7 +84,7 @@ export const AIImproveModal: React.FC<AIImproveModalProps> = ({
     }
   };
 
-  const handleGenerateAlternatives = async () => {
+  const handleGenerateAlternatives = useCallback(async () => {
     try {
       setLoadingAlts(true);
       setError(null);
@@ -95,7 +95,25 @@ export const AIImproveModal: React.FC<AIImproveModalProps> = ({
     } finally {
       setLoadingAlts(false);
     }
-  };
+  }, [projectId, segment.id]);
+
+  // Auto-fetch alternatives when opened directly in "alternatives" mode
+  useEffect(() => {
+    if (initialMode === 'alternatives' && activeProvider.is_configured) {
+      handleGenerateAlternatives();
+    }
+  }, [initialMode, activeProvider.is_configured, handleGenerateAlternatives]);
+
+  // Close on Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !applying) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, applying]);
 
   const handleApplyText = async (text: string, style?: string, exp?: string) => {
     try {
@@ -110,8 +128,17 @@ export const AIImproveModal: React.FC<AIImproveModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden animate-scaleIn">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={!applying ? onClose : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-improve-modal-title"
+    >
+      <div
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-2.5">
@@ -120,7 +147,7 @@ export const AIImproveModal: React.FC<AIImproveModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 id="ai-improve-modal-title" className="text-sm font-bold text-slate-900">
                   AI Translation Assistant
                 </h3>
                 <span className="text-[10px] font-mono bg-indigo-100 text-indigo-800 font-semibold px-2 py-0.5 rounded-full">
@@ -134,7 +161,9 @@ export const AIImproveModal: React.FC<AIImproveModalProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close AI Translation Assistant"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
           >
             <X className="w-5 h-5" />

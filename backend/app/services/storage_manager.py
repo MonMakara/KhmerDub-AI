@@ -573,14 +573,17 @@ def clean_storage(
         size_before = get_dir_size(db_path) if db_path.exists() else 0
 
         if db is not None and settings.DATABASE_URL.startswith("sqlite"):
+            raw_connection = None
             try:
                 # Commit any open transaction before running VACUUM
                 db.commit()
                 # Run VACUUM outside a transaction block
                 raw_connection = db.get_bind().raw_connection()
                 raw_cursor = raw_connection.cursor()
-                raw_cursor.execute("VACUUM")
-                raw_cursor.close()
+                try:
+                    raw_cursor.execute("VACUUM")
+                finally:
+                    raw_cursor.close()
                 raw_connection.commit()
 
                 size_after = get_dir_size(db_path) if db_path.exists() else 0
@@ -588,6 +591,12 @@ def clean_storage(
                     db_freed = size_before - size_after
             except Exception as e:
                 logger.warning("SQLite VACUUM failed or skipped: %s", e)
+            finally:
+                if raw_connection is not None:
+                    try:
+                        raw_connection.close()
+                    except Exception:
+                        pass
 
         freed_bytes += db_freed
         details["vacuum_db"] = {
@@ -628,35 +637,54 @@ def purge_all_user_data(
 
     # 1. Clear Database tables
     if db is not None:
+        raw_connection = None
         try:
             db.commit()
             raw_connection = db.get_bind().raw_connection()
             cursor = raw_connection.cursor()
-            cursor.execute("PRAGMA foreign_keys = OFF;")
+            try:
+                cursor.execute("PRAGMA foreign_keys = OFF;")
+                cursor.execute("UPDATE voice_profiles SET project_id = NULL;")
 
-            tables_to_clear = [
-                "toolkit_tts_segments",
-                "toolkit_transcript_segments",
-                "toolkit_translation_segments",
-                "toolkit_tasks",
-                "generated_audios",
-                "translation_segments",
-                "subtitle_segments",
-                "processing_jobs",
-                "project_speakers",
-                "transcript_segments",
-                "videos",
-                "projects",
-            ]
-            for tbl in tables_to_clear:
-                cursor.execute(f"DELETE FROM {tbl};")
+                tables_to_clear = [
+                    "toolkit_tts_segments",
+                    "toolkit_transcript_segments",
+                    "toolkit_translation_segments",
+                    "toolkit_tasks",
+                    "generated_audios",
+                    "translation_segments",
+                    "subtitle_segments",
+                    "processing_jobs",
+                    "project_speakers",
+                    "transcript_segments",
+                    "videos",
+                    "projects",
+                ]
+                for tbl in tables_to_clear:
+                    cursor.execute(f"DELETE FROM {tbl};")
 
-            raw_connection.commit()
-            cursor.execute("VACUUM;")
-            cursor.close()
+                raw_connection.commit()
+                cursor.execute("VACUUM;")
+                cursor.execute("PRAGMA foreign_keys = ON;")
+            finally:
+                cursor.close()
             raw_connection.commit()
         except Exception as e:
             logger.error("Failed clearing database tables in purge_all_user_data: %s", e)
+        finally:
+            if raw_connection is not None:
+                try:
+                    raw_connection.close()
+                except Exception:
+                    pass
+
+    def _safe_remove_entry(entry: Path) -> None:
+        if entry.is_symlink():
+            entry.unlink(missing_ok=True)
+        elif entry.is_dir():
+            shutil.rmtree(entry, ignore_errors=False)
+        else:
+            entry.unlink(missing_ok=True)
 
     # 2. Clean Projects Directory
     projects_dir = settings.DATA_DIR / "projects"
@@ -664,12 +692,9 @@ def purge_all_user_data(
         for item in projects_dir.iterdir():
             if item.name == ".gitkeep":
                 continue
-            sz = get_dir_size(item)
+            sz = 0 if item.is_symlink() else get_dir_size(item)
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=False)
-                else:
-                    item.unlink(missing_ok=True)
+                _safe_remove_entry(item)
                 freed_bytes += sz
                 deleted_projects_count += 1
             except Exception as e:
@@ -681,12 +706,9 @@ def purge_all_user_data(
         for item in toolkit_dir.iterdir():
             if item.name == ".gitkeep":
                 continue
-            sz = get_dir_size(item)
+            sz = 0 if item.is_symlink() else get_dir_size(item)
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=False)
-                else:
-                    item.unlink(missing_ok=True)
+                _safe_remove_entry(item)
                 freed_bytes += sz
                 deleted_tasks_count += 1
             except Exception as e:
@@ -698,12 +720,9 @@ def purge_all_user_data(
         for item in uploads_dir.iterdir():
             if item.name == ".gitkeep":
                 continue
-            sz = get_dir_size(item)
+            sz = 0 if item.is_symlink() else get_dir_size(item)
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=False)
-                else:
-                    item.unlink(missing_ok=True)
+                _safe_remove_entry(item)
                 freed_bytes += sz
             except Exception as e:
                 logger.warning("Failed removing upload %s: %s", item, e)
@@ -714,12 +733,9 @@ def purge_all_user_data(
         for item in outputs_dir.iterdir():
             if item.name == ".gitkeep":
                 continue
-            sz = get_dir_size(item)
+            sz = 0 if item.is_symlink() else get_dir_size(item)
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=False)
-                else:
-                    item.unlink(missing_ok=True)
+                _safe_remove_entry(item)
                 freed_bytes += sz
             except Exception as e:
                 logger.warning("Failed removing output %s: %s", item, e)
@@ -730,12 +746,9 @@ def purge_all_user_data(
         for item in temp_dir.iterdir():
             if item.name == ".gitkeep":
                 continue
-            sz = get_dir_size(item)
+            sz = 0 if item.is_symlink() else get_dir_size(item)
             try:
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=False)
-                else:
-                    item.unlink(missing_ok=True)
+                _safe_remove_entry(item)
                 freed_bytes += sz
             except Exception as e:
                 logger.warning("Failed removing temp item %s: %s", item, e)

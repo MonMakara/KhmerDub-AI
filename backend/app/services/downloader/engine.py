@@ -236,7 +236,7 @@ def _run_download_process(
             media_metadata = {
                 "format": final_output_path.suffix.lstrip("."),
                 "duration_seconds": audio_meta.duration_seconds,
-                "audio_codec": audio_meta.codec,
+                "audio_codec": audio_meta.codec_name,
                 "sample_rate": audio_meta.sample_rate,
                 "channels": audio_meta.channels,
                 "bit_rate": audio_meta.bit_rate,

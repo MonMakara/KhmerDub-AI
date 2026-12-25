@@ -446,9 +446,9 @@ export const VideoTrimmer: React.FC<VideoTrimmerProps> = ({
         end_time: formatTimestamp(endTime),
         trim_mode: trimMode,
         target_format: 'mp4',
-        cached_upload_path: mediaInfo.cached_upload_path || undefined,
-        source_task_id: selectedTaskId || mediaInfo.source_task_id || undefined,
-        source_project_id: selectedProjectId || mediaInfo.source_project_id || undefined,
+        cached_upload_path: sourceMode === 'upload' ? (mediaInfo.cached_upload_path || undefined) : undefined,
+        source_task_id: sourceMode === 'task' ? (selectedTaskId || mediaInfo.source_task_id || undefined) : undefined,
+        source_project_id: sourceMode === 'project' ? (selectedProjectId || mediaInfo.source_project_id || undefined) : undefined,
         file: sourceMode === 'upload' && !mediaInfo.cached_upload_path ? (selectedFile || undefined) : undefined,
       });
 
@@ -582,6 +582,13 @@ export const VideoTrimmer: React.FC<VideoTrimmerProps> = ({
             />
             <div
               onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                  setSelectedFile(e.dataTransfer.files[0]);
+                }
+              }}
               className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl p-6 text-center cursor-pointer transition-colors bg-white group"
             >
               <FileVideo className="w-10 h-10 text-slate-400 group-hover:text-indigo-600 mx-auto transition-colors" />

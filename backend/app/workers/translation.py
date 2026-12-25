@@ -1,3 +1,4 @@
+import json
 import logging
 from typing import Optional, Dict
 from sqlalchemy.orm import Session
@@ -68,7 +69,6 @@ def process_translation(project_id: str, job_id: str, db: Optional[Session] = No
 
         if is_grouped_dubbing:
             # --- V2.3: Separate Transcript Segments from Dubbing Generation Units ---
-            import json
             from app.services.dubbing.grouper import DubbingGrouper
 
             grouper = DubbingGrouper()

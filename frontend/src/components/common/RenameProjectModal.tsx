@@ -24,12 +24,24 @@ export const RenameProjectModal: React.FC<RenameProjectModalProps> = ({
     if (project && isOpen) {
       setTitle(project.title);
       setError(null);
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [project, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen || !project) return null;
 
@@ -63,7 +75,13 @@ export const RenameProjectModal: React.FC<RenameProjectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
+      onClick={!loading ? onClose : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="rename-project-modal-title"
+    >
       <div
         className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -74,11 +92,13 @@ export const RenameProjectModal: React.FC<RenameProjectModalProps> = ({
             <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <Edit3 className="w-4 h-4" />
             </div>
-            <h3 className="font-bold text-sm text-slate-900">Rename Project</h3>
+            <h3 id="rename-project-modal-title" className="font-bold text-sm text-slate-900">Rename Project</h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={loading}
+            aria-label="Close rename project dialog"
             className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition-colors"
           >
             <X className="w-4 h-4" />

@@ -4,10 +4,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: khmerdub-backend
     restart: unless-stopped
+    stop_grace_period: 10s
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -15,12 +15,10 @@ services:
       - ./data:/app/data
       - ./fonts:/app/fonts:ro
       - model_cache:/root/.cache
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     env_file:
       - .env
     environment:
-      - TZ=Asia/Phnom_Penh
+      - TZ=${TIMEZONE:-Asia/Phnom_Penh}
       - PYTHONUNBUFFERED=1
       - DATA_DIR=/app/data
       - UPLOADS_DIR=/app/data/uploads
@@ -32,32 +30,36 @@ services:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')\""]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 10s
+      retries: 6
+      start_period: 15s
 
   frontend:
+    image: khmerdub-ai-frontend
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: khmerdub-frontend
     restart: unless-stopped
     ports:
-      - "5173:5173"
+      - "${FRONTEND_PORT:-5173}:5173"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./frontend:/app
       - /app/node_modules
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     environment:
-      - TZ=Asia/Phnom_Penh
-      - VITE_API_BASE_URL=http://localhost:8000
+      - TZ=${TIMEZONE:-Asia/Phnom_Penh}
+      - VITE_API_BASE_URL=http://localhost:${BACKEND_PORT:-8000}
       - VITE_BACKEND_URL=http://backend:8000
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:5173').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 volumes:
   model_cache:
-    name: khmerdub_model_cache
+    name: ${MODEL_CACHE_VOLUME_NAME:-khmerdub_model_cache}

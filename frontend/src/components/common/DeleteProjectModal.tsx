@@ -34,11 +34,23 @@ export const DeleteProjectModal: React.FC<DeleteProjectModalProps> = ({
     if (project && isOpen) {
       setConfirmText('');
       setError(null);
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [project, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen || !project) return null;
 
@@ -62,25 +74,33 @@ export const DeleteProjectModal: React.FC<DeleteProjectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+      onClick={!loading ? onClose : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-project-modal-title"
+    >
       <div
         className="bg-white rounded-2xl shadow-2xl border border-rose-100 max-w-lg w-full overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4.5 bg-rose-50/60 border-b border-rose-100 flex items-center justify-between">
+        <div className="px-6 py-4 bg-rose-50/60 border-b border-rose-100 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-base text-rose-950">Delete Project</h3>
+              <h3 id="delete-project-modal-title" className="font-bold text-base text-rose-950">Delete Project</h3>
               <p className="text-xs text-rose-700/80 mt-0.5">Permanent & irreversible action</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={loading}
+            aria-label="Close delete project dialog"
             className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-white/80 transition-colors"
           >
             <X className="w-4 h-4" />

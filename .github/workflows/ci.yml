@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  docker-and-scripts:
+    name: Compose Config & Shell Script Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate shell script syntax
+        run: bash -n scripts/*.sh
+
+      - name: Validate Docker Compose configurations
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose -f compose.yaml -f compose.gpu.yaml config -q
+          docker compose -f compose.yaml -f compose.audio-cleaning.yaml config -q
+
+  frontend:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Production build
+        run: npm run build
+
+  backend:
+    name: Backend Tests & Migrations
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libsndfile1 \
+            fontconfig \
+            fonts-khmeros \
+            fonts-noto-core \
+            libicu-dev \
+            pkg-config \
+            g++
+          fc-cache -f
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install CPU PyTorch and Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0"
+          pip install -r requirements.txt
+
+      - name: Check single Alembic head
+        run: alembic heads
+
+      - name: Run pytest suite (offline & mocked integration)
+        env:
+          DATA_DIR: ${{ github.workspace }}/data
+          UPLOADS_DIR: ${{ github.workspace }}/data/uploads
+          OUTPUTS_DIR: ${{ github.workspace }}/data/outputs
+          TEMP_DIR: ${{ github.workspace }}/data/temp
+          FONTS_DIR: ${{ github.workspace }}/fonts
+          DATABASE_URL: sqlite:///${{ github.workspace }}/data/khmerdub_ci.db
+        run: |
+          mkdir -p "${DATA_DIR}/uploads" "${DATA_DIR}/outputs" "${DATA_DIR}/temp" "${DATA_DIR}/projects" "${DATA_DIR}/toolkit" "${DATA_DIR}/voice_profiles"
+          pytest -v -k "not test_real_edge_tts_synthesis and not test_real_gtts_synthesis_integration and not test_real_whisper_model_inference_execution"

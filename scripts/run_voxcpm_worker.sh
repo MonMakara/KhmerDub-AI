@@ -45,6 +45,23 @@ if ! PYTHON_BIN="$(resolve_python_bin)"; then
     exit 1
 fi
 
+# Load VOXCPM_* overrides from workspace .env if present (without overriding explicit env vars)
+if [ -f "${WORKSPACE_DIR}/.env" ]; then
+    while IFS='=' read -r key value; do
+        case "${key}" in
+            VOXCPM_PORT|VOXCPM_HOST|VOXCPM_INTERNAL_SECRET|VOXCPM_MODEL_ID|VOXCPM_AUTO_DOWNLOAD)
+                value="${value%\"}"
+                value="${value#\"}"
+                value="${value%\'}"
+                value="${value#\'}"
+                if [ -z "${!key:-}" ]; then
+                    export "${key}=${value}"
+                fi
+                ;;
+        esac
+    done < <(grep -E '^VOXCPM_[A-Z0-9_]+=' "${WORKSPACE_DIR}/.env" || true)
+fi
+
 export PYTHONPATH="${WORKSPACE_DIR}:${WORKSPACE_DIR}/backend:${PYTHONPATH:-}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 export VOXCPM_PORT="${VOXCPM_PORT:-8002}"

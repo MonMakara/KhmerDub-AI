@@ -22,7 +22,7 @@ import {
   TimingConflict,
   TranslationSegment,
 } from '../../types';
-import { ExportOptions } from '../../services/api';
+import { api, ExportOptions } from '../../services/api';
 
 interface ExportTabProps {
   project: ProjectDetail;
@@ -97,12 +97,14 @@ export const ExportTab: React.FC<ExportTabProps> = ({
     isTranscribed &&
     isTranslated &&
     isVoiceGenerated &&
-    !hasTimingConflicts;
+    (!strictValidation || !hasTimingConflicts);
 
   const isExportComplete =
     project.status === 'completed' || Boolean(exportStatus?.exported_video_path);
 
-  const downloadUrl = `/api/projects/${project.id}/export/download`;
+  const downloadUrl = api.getExportDownloadUrl(project.id);
+  const cacheBust = encodeURIComponent(exportStatus?.job?.updated_at || project.updated_at || '');
+  const streamVideoUrl = `${api.getExportVideoUrl(project.id)}${cacheBust ? `?t=${cacheBust}` : ''}`;
 
   const checklist = [
     {
@@ -1200,8 +1202,9 @@ export const ExportTab: React.FC<ExportTabProps> = ({
 
           <div className="aspect-video bg-black rounded-xl overflow-hidden shadow-inner max-w-3xl mx-auto">
             <video
+              key={streamVideoUrl}
               controls
-              src={downloadUrl}
+              src={streamVideoUrl}
               className="w-full h-full object-contain"
             />
           </div>

@@ -203,9 +203,9 @@ const CLI_COMMANDS: CliCommandItem[] = [
   {
     id: 'frontend-lint',
     category: 'testing',
-    title: 'Frontend ESLint Verification',
-    description: 'Runs ESLint static analysis across React TypeScript components.',
-    command: 'docker compose exec frontend npm run lint',
+    title: 'Frontend TypeScript Verification',
+    description: 'Runs strict TypeScript type-checking across React components.',
+    command: 'docker compose exec frontend npm run typecheck',
   },
 
   // 4. Database & Migrations
@@ -274,14 +274,14 @@ const CLI_COMMANDS: CliCommandItem[] = [
     category: 'voice',
     title: 'Start Voice Clone Service (Standard / Terminal)',
     description: 'Launches GPU-accelerated VoxCPM2 voice cloning worker daemon (port 8002) in active terminal with CUDA optimizations.',
-    command: 'cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && ./scripts/run_voxcpm_worker.sh',
+    command: './scripts/run_voxcpm_worker.sh',
   },
   {
     id: 'voice-worker-start-bg',
     category: 'voice',
     title: 'Start Voice Clone Service in Background (Daemon)',
     description: 'Runs worker in background using nohup, logging output to data/logs/voxcpm_worker.log.',
-    command: 'cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &',
+    command: 'nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &',
   },
   {
     id: 'voice-worker-health',
@@ -302,14 +302,14 @@ const CLI_COMMANDS: CliCommandItem[] = [
     category: 'voice',
     title: 'Follow Voice Worker Live Logs',
     description: 'Streams real-time CUDA inference, speech synthesis, and debug traces from the worker log.',
-    command: 'tail -f ~/Documents/MyDocuments/Projects/KhmerDub-AI/data/logs/voxcpm_worker.log',
+    command: 'tail -f data/logs/voxcpm_worker.log',
   },
   {
     id: 'voice-worker-restart',
     category: 'voice',
     title: 'Restart Voice Clone Service (Background)',
     description: 'Stops existing worker process, waits 2s, and starts a fresh background daemon.',
-    command: 'pkill -f "worker.py" ; sleep 2 ; cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &',
+    command: 'pkill -f "worker.py" ; sleep 2 ; nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &',
   },
   {
     id: 'voice-worker-stop',
@@ -350,21 +350,42 @@ type SettingsSection =
   | 'storage'
   | 'developer';
 
-export const Settings: React.FC<SettingsProps> = ({ health }) => {
-  const [activeSection, setActiveSection] = useState<SettingsSection>('status');
-  const [providers, setProviders] = useState<TranslationProviderInfo[]>([]);
-  const [loadingProviders, setLoadingProviders] = useState<boolean>(true);
-  const [voiceData, setVoiceData] = useState<any>(null);
-  const [loadingVoiceData, setLoadingVoiceData] = useState<boolean>(false);
-
-  // Real-time clock aligned with Cambodia Time
-  const [currentTime, setCurrentTime] = useState<Date>(new Date());
+const CambodiaClockCard: React.FC = () => {
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  return (
+    <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold uppercase text-slate-500 tracking-wider">
+          Cambodia Time (ICT)
+        </span>
+        <Clock className="w-4 h-4 text-indigo-600" />
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+        <span className="text-base font-bold text-slate-900 font-mono">
+          {formatCambodiaTime(currentTime, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+        </span>
+      </div>
+      <p className="text-xs text-slate-500 truncate" title="Indochina Time (Asia/Phnom_Penh, UTC+7)">
+        {formatCambodiaDate(currentTime, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+      </p>
+    </div>
+  );
+};
+
+export const Settings: React.FC<SettingsProps> = ({ health }) => {
+  const [activeSection, setActiveSection] = useState<SettingsSection>('status');
+  const [providers, setProviders] = useState<TranslationProviderInfo[]>([]);
+  const [loadingProviders, setLoadingProviders] = useState<boolean>(true);
+  const [voiceData, setVoiceData] = useState<any>(null);
+  const [loadingVoiceData, setLoadingVoiceData] = useState<boolean>(false);
 
   // Active provider tab to configure (gemini, openai, claude, custom)
   const [activeTab, setActiveTab] = useState<string>('gemini');
@@ -672,23 +693,7 @@ export const Settings: React.FC<SettingsProps> = ({ health }) => {
             </div>
 
             {/* Cambodia Platform Time */}
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase text-slate-500 tracking-wider">
-                  Cambodia Time (ICT)
-                </span>
-                <Clock className="w-4 h-4 text-indigo-600" />
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                <span className="text-base font-bold text-slate-900 font-mono">
-                  {formatCambodiaTime(currentTime, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 truncate" title="Indochina Time (Asia/Phnom_Penh, UTC+7)">
-                {formatCambodiaDate(currentTime, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
-              </p>
-            </div>
+            <CambodiaClockCard />
 
             {/* FFmpeg Engine */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
@@ -1022,6 +1027,8 @@ export const Settings: React.FC<SettingsProps> = ({ health }) => {
                     <button
                       type="button"
                       onClick={() => setShowApiKey(!showApiKey)}
+                      aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                      title={showApiKey ? 'Hide API key' : 'Show API key'}
                       className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
                       {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1725,9 +1732,9 @@ export const Settings: React.FC<SettingsProps> = ({ health }) => {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleCopyCommand('quick-start-voice', 'cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && ./scripts/run_voxcpm_worker.sh')}
-                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                  title="Copy: cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && ./scripts/run_voxcpm_worker.sh"
+                  onClick={() => handleCopyCommand('quick-start-voice', './scripts/run_voxcpm_worker.sh')}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                  title="Copy: ./scripts/run_voxcpm_worker.sh"
                 >
                   {copiedCommandId === 'quick-start-voice' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedCommandId === 'quick-start-voice' ? 'Copied Start Script!' : 'Start Script'}</span>
@@ -1735,9 +1742,9 @@ export const Settings: React.FC<SettingsProps> = ({ health }) => {
 
                 <button
                   type="button"
-                  onClick={() => handleCopyCommand('quick-daemon-voice', 'cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &')}
+                  onClick={() => handleCopyCommand('quick-daemon-voice', 'nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &')}
                   className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer"
-                  title="Copy: cd ~/Documents/MyDocuments/Projects/KhmerDub-AI && nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &"
+                  title="Copy: nohup ./scripts/run_voxcpm_worker.sh > data/logs/voxcpm_worker.log 2>&1 &"
                 >
                   {copiedCommandId === 'quick-daemon-voice' ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedCommandId === 'quick-daemon-voice' ? 'Copied Daemon!' : 'Start Background (nohup)'}</span>

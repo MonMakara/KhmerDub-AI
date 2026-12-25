@@ -35,6 +35,16 @@ export const VoiceStudio: React.FC = () => {
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
   const systemAudioRef = useRef<HTMLAudioElement | null>(null);
+  const systemPreviewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (systemPreviewUrlRef.current) {
+        URL.revokeObjectURL(systemPreviewUrlRef.current);
+        systemPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Playback state for custom reference audio
   const [playingProfileId, setPlayingProfileId] = useState<string | null>(null);
@@ -129,10 +139,17 @@ export const VoiceStudio: React.FC = () => {
         voice.language
       );
       const url = URL.createObjectURL(blob);
+      if (systemPreviewUrlRef.current) {
+        URL.revokeObjectURL(systemPreviewUrlRef.current);
+      }
+      systemPreviewUrlRef.current = url;
 
       if (systemAudioRef.current) {
         systemAudioRef.current.src = url;
-        systemAudioRef.current.play();
+        systemAudioRef.current.play().catch((playErr) => {
+          console.warn('Voice preview playback blocked:', playErr);
+          setPreviewingVoice(null);
+        });
       }
     } catch (err: any) {
       console.error('Failed to preview voice:', err);
@@ -328,7 +345,7 @@ export const VoiceStudio: React.FC = () => {
       </div>
 
       {/* Offline Alert when Voice Cloning Engine is Unavailable */}
-      {!isEngineOnline && (
+      {!loading && !isEngineOnline && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-800 flex items-center gap-2.5">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <p className="flex-1">
@@ -685,7 +702,6 @@ export const VoiceStudio: React.FC = () => {
                     type="file"
                     id="referenceAudioUpload"
                     accept=".wav,.mp3,.m4a,.flac,.aac,.ogg"
-                    required
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
                         setSelectedFile(e.target.files[0]);
