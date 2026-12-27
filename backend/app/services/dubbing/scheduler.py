@@ -69,6 +69,7 @@ class TimelineScheduler:
         min_pause_seconds: float = 0.08,
         safety_margin_seconds: float = 0.05,
         max_lead_borrow_seconds: float = 0.50,
+        max_trail_borrow_seconds: Optional[float] = 0.50,
         max_group_gap_seconds: float = 1.5,
         max_group_pieces: int = 20,
         max_group_span_seconds: float = 75.0,
@@ -79,6 +80,7 @@ class TimelineScheduler:
         self.min_pause_seconds = min_pause_seconds
         self.safety_margin_seconds = safety_margin_seconds
         self.max_lead_borrow_seconds = max_lead_borrow_seconds
+        self.max_trail_borrow_seconds = max_trail_borrow_seconds
         self.max_group_gap_seconds = max_group_gap_seconds
         self.max_group_pieces = max_group_pieces
         self.max_group_span_seconds = max_group_span_seconds
@@ -102,7 +104,7 @@ class TimelineScheduler:
 
         source = Path(source)
         stat = source.stat()
-        signature = repr((str(source.resolve()), stat.st_size, stat.st_mtime_ns,
+        signature = repr(("v2_atrim", str(source.resolve()), stat.st_size, stat.st_mtime_ns,
                           tempo, trim_active, item.get("trim_start"), item.get("trim_end")))
         digest = hashlib.sha256(signature.encode()).hexdigest()[:24]
         cache = source.parent / "timing_variants"
@@ -266,14 +268,35 @@ class TimelineScheduler:
         use_trim: Dict[int, bool],
         g_overflow: float,
         conflict_cap: float,
+        p_min: float = 0.08,
     ) -> bool:
-        """Speed up only conflicting pieces inside an overflowing phrase group."""
-        candidates = [
+        """Smoothly distribute Tier-2 speedup across conflicting pieces in an overflowing group.
+
+        Uses critical-path chain detection and minimum-peak-tempo water-filling so that:
+        - Normal/natural (1.0x) segments that fit their own slots are never penalized.
+        - Segments before an idle slack gap that do not contribute to group overflow are left untouched.
+        - Overflowing segments share the needed time reduction at the lowest possible uniform tempo
+          ceiling instead of spiking individual segments to abrupt 2.0x+ speeds.
+        """
+        all_candidates = [
             p for p in pieces
             if p.status not in ("outdated", "missing") and p.applied_tempo < conflict_cap - 1e-4
         ]
-        if not candidates or g_overflow <= 0.05:
+        if not all_candidates or g_overflow <= 0.05:
             return False
+
+        # Identify the contiguous trailing chain actually pushing the group end past g_deadline.
+        chain_orders = set()
+        if pieces:
+            chain_orders.add(pieces[-1].segment_order)
+            for idx in range(len(pieces) - 1, 0, -1):
+                if pieces[idx].scheduled_start <= pieces[idx - 1].scheduled_end + p_min + 0.03:
+                    chain_orders.add(pieces[idx - 1].segment_order)
+                else:
+                    break
+
+        chain_candidates = [p for p in all_candidates if p.segment_order in chain_orders]
+        candidates = chain_candidates or all_candidates
 
         # First speed up only segments whose own duration exceeds their budget;
         # avoid penalizing a normal segment pushed late by an earlier overflowing segment.
@@ -281,44 +304,84 @@ class TimelineScheduler:
             p for p in candidates
             if p.processed_duration > p.effective_window + 0.03
         ]
-        target_list = duration_over or [
-            p for p in candidates
-            if p.local_overflow_seconds > 0.03
-        ]
-        changed = False
-        if target_list:
-            for p in target_list:
+        if not duration_over and chain_candidates:
+            # Fallback to any duration_over piece in the group if the chain has none
+            duration_over = [
+                p for p in all_candidates
+                if p.processed_duration > p.effective_window + 0.03
+            ]
+
+        target_saving = g_overflow + 0.02
+
+        def _water_fill(target_pieces: List[ScheduledPiece], enforce_own_cap: bool) -> bool:
+            entries = []
+            for p in target_pieces:
                 it = g_items_by_order.get(p.segment_order)
                 if not it:
                     continue
                 active_dur = float(it["trimmed_duration"] if use_trim[p.segment_order] else it["raw_duration"])
-                curr_dur = p.processed_duration if p.processed_duration > 0 else (active_dur / max(1.0, p.applied_tempo))
-                if p.processed_duration > p.effective_window + 0.03:
-                    # Target this segment's own window so one segment does not absorb another's overflow.
-                    target_dur = max(0.20, max(p.effective_window - 0.02, curr_dur - g_overflow - 0.02))
+                if active_dur <= 0.0:
+                    continue
+                curr_tempo = float(tempos[p.segment_order])
+                curr_dur = p.processed_duration if p.processed_duration > 0 else (active_dur / max(1.0, curr_tempo))
+                if enforce_own_cap:
+                    own_needed = active_dur / max(0.20, p.effective_window - 0.02)
+                    cap = min(conflict_cap, max(curr_tempo + 0.02, own_needed))
                 else:
-                    target_dur = max(0.20, curr_dur - g_overflow - 0.02)
-                needed = min(conflict_cap, max(p.applied_tempo + 0.02, math.ceil(active_dur / target_dur * 100) / 100))
-                needed = round(needed, 2)
-                if needed > tempos[p.segment_order] + 1e-4:
-                    tempos[p.segment_order] = needed
+                    cap = conflict_cap
+                if cap > curr_tempo + 1e-4:
+                    entries.append((p.segment_order, active_dur, curr_tempo, curr_dur, cap))
+
+            if not entries:
+                return False
+
+            def _saving_at(ceiling: float) -> float:
+                total = 0.0
+                for _, active_dur, curr_tempo, curr_dur, cap in entries:
+                    t_new = min(cap, max(curr_tempo, ceiling))
+                    total += max(0.0, curr_dur - (active_dur / t_new))
+                return total
+
+            lo = min(e[2] for e in entries)
+            hi = max(e[4] for e in entries)
+            if _saving_at(hi) <= target_saving:
+                chosen_ceiling = hi
+            else:
+                for _ in range(28):
+                    mid = (lo + hi) * 0.5
+                    if _saving_at(mid) >= target_saving:
+                        hi = mid
+                    else:
+                        lo = mid
+                chosen_ceiling = hi
+
+            changed = False
+            for order, _, curr_tempo, _, cap in entries:
+                t_raw = min(cap, max(curr_tempo, chosen_ceiling))
+                if t_raw > curr_tempo + 1e-4:
+                    t_rounded = min(conflict_cap, round(math.ceil(t_raw * 100.0) / 100.0, 2))
+                    if t_rounded > tempos[order] + 1e-4:
+                        tempos[order] = t_rounded
+                        changed = True
+
+            if not changed:
+                # Guarantee forward progress if rounding produced no change
+                best_order = max(entries, key=lambda e: e[4] - e[2])[0]
+                bumped = min(conflict_cap, round(tempos[best_order] + 0.02, 2))
+                if bumped > tempos[best_order] + 1e-4:
+                    tempos[best_order] = bumped
                     changed = True
             return changed
 
-        # Group overflow caused solely by delayed group start / cumulative gaps: trim longest piece
-        culprit = max(candidates, key=lambda p: (p.processed_duration - p.orig_duration, p.processed_duration))
-        it = g_items_by_order.get(culprit.segment_order)
-        if not it:
-            return False
-        active_dur = float(it["trimmed_duration"] if use_trim[culprit.segment_order] else it["raw_duration"])
-        curr_dur = culprit.processed_duration if culprit.processed_duration > 0 else (active_dur / max(1.0, culprit.applied_tempo))
-        target_dur = max(0.20, curr_dur - g_overflow - 0.02)
-        needed = min(conflict_cap, max(culprit.applied_tempo + 0.02, math.ceil(active_dur / target_dur * 100) / 100))
-        needed = round(needed, 2)
-        if needed > tempos[culprit.segment_order] + 1e-4:
-            tempos[culprit.segment_order] = needed
-            return True
-        return False
+        if duration_over:
+            return _water_fill(duration_over, enforce_own_cap=True)
+
+        local_over = [p for p in candidates if p.local_overflow_seconds > 0.03]
+        if local_over:
+            return _water_fill(local_over, enforce_own_cap=False)
+
+        # Group overflow caused solely by delayed group start / cumulative gaps: distribute across active chain
+        return _water_fill(candidates, enforce_own_cap=False)
 
     def schedule_timeline(
         self,
@@ -443,6 +506,21 @@ class TimelineScheduler:
                     t_next_boundary = min(t_next_boundary, target_duration)
             else:
                 t_next_boundary = target_duration if target_duration > 0 else t_orig_end
+
+            # Prevent speech groups from spilling deep into long voice-free interludes or video outros
+            # (symmetric to max_lead_borrow_seconds for preceding silence).
+            # When Tier-2 conflict speedup is active, enforce tight max_trail_borrow_seconds (default 0.50s)
+            # so dubbed speech finishes right where the original voice stops; in 1.25x-only Tier-1 mode,
+            # allow up to 1.50s of natural trailing pause before flagging overflow.
+            if self.max_trail_borrow_seconds is not None and self.max_trail_borrow_seconds >= 0.0:
+                effective_trail_borrow = (
+                    float(self.max_trail_borrow_seconds)
+                    if effective_conflict_cap > active_max_tempo
+                    else max(float(self.max_trail_borrow_seconds), 1.50)
+                )
+                max_allowed_end = t_orig_end + effective_trail_borrow
+                if t_next_boundary > max_allowed_end:
+                    t_next_boundary = max_allowed_end
 
             g_start = round(t_orig_start, 3)
             g_limit = round(max(g_start + 0.1, t_next_boundary), 3)
@@ -585,7 +663,7 @@ class TimelineScheduler:
                     int(it.get("segment_order", s_idx + 1)): it
                     for s_idx, it in enumerate(g_items)
                 }
-                for _ in range(max(6, len(g_items) + 4)):
+                for _ in range(max(10, len(g_items) + 6)):
                     if not self._boost_conflicting_group_tempos(
                         pieces=pieces,
                         g_items_by_order=g_items_by_order,
@@ -593,6 +671,7 @@ class TimelineScheduler:
                         use_trim=use_trim,
                         g_overflow=g_overflow,
                         conflict_cap=effective_conflict_cap,
+                        p_min=p_min,
                     ):
                         break
                     pieces, t_sim, g_overflow = self._simulate_group_pieces(

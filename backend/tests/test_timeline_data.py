@@ -81,14 +81,21 @@ def test_timeline_segment_positioning_and_durations(client: TestClient, db_sessi
     assert audios[1]["duration_seconds"] == 5.0
     assert audios[2]["duration_seconds"] == 3.5
 
-    # 5. Neighboring slack fits the full group; alignment review stays visible.
+    # 5. Default adaptive conflict speedup prevents spilling into the 11s..30s silent outro
     export_res = client.get(f"/api/projects/{pid}/export/status")
     assert export_res.status_code == 200
     data = export_res.json()
     assert data["timing_conflicts"] == []
-    assert data["timing_summary"]["alignment_review_units"] > 0
-    scheduled = data["timing_summary"]["schedule"]
-    assert any(unit["local_overflow_seconds"] > 0 for unit in scheduled)
+    scheduled = {unit["segment_order"]: unit for unit in data["timing_summary"]["schedule"]}
+    assert scheduled[2]["tempo_factor"] > 1.25
+    assert scheduled[3]["scheduled_end"] <= 11.55
+
+    # 6. Under strict 1.25x-only mode (no Tier-2 conflict speedup), alignment review stays visible
+    tier1_res = client.get(f"/api/projects/{pid}/export/status?conflict_max_tempo=1.25")
+    assert tier1_res.status_code == 200
+    tier1_data = tier1_res.json()
+    assert tier1_data["timing_summary"]["alignment_review_units"] > 0
+    assert any(unit["local_overflow_seconds"] > 0 for unit in tier1_data["timing_summary"]["schedule"])
 
 
 def test_timeline_outdated_audio_invalidation(client: TestClient, db_session: Session):

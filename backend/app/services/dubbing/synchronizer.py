@@ -192,13 +192,12 @@ class AudioSynchronizationService:
         tempo = max(0.5, min(8.0, float(tempo_factor)))
         has_tempo = abs(tempo - 1.0) > 0.01
 
-        cmd = [self.ffmpeg_bin, "-y"]
-        if trim_start is not None and trim_end is not None and (trim_end - trim_start) > 0.05:
-            cmd.extend(["-ss", f"{trim_start:.3f}", "-to", f"{trim_end:.3f}"])
-
-        cmd.extend(["-i", str(input_audio)])
+        cmd = [self.ffmpeg_bin, "-y", "-i", str(input_audio)]
 
         filters = []
+        if trim_start is not None and trim_end is not None and (trim_end - trim_start) > 0.05:
+            # Sample-accurate post-decode trimming avoids coarse MP3 packet-boundary seek drift
+            filters.append(f"atrim=start={trim_start:.3f}:end={trim_end:.3f},asetpts=PTS-STARTPTS")
         if has_tempo:
             filters.append(build_atempo_filter(tempo))
         if apply_micro_fade:

@@ -381,3 +381,87 @@ def test_duration_repair_preserves_voxcpm_wording(db_session, tmp_path: Path):
     translator.improve_translation.assert_not_called()
     db_session.refresh(segment)
     assert segment.khmer_text == original_khmer
+
+
+def test_final_group_does_not_spill_into_silent_outro(tmp_path: Path):
+    """Overflowing final segments must finish near original voice end instead of spilling into a long silent outro."""
+    from app.services.dubbing.speech_guard import SpeechGuardService
+
+    wav1 = _make_wav(tmp_path / "outro1.wav", 4.5, 440)
+    wav2 = _make_wav(tmp_path / "outro2.wav", 4.5, 520)
+    wav3 = _make_wav(tmp_path / "outro3.wav", 4.0, 600)
+
+    # Original voice runs 10.0s -> 16.5s, followed by a 15.0s silent outro (target_duration=31.5s)
+    items = [
+        {"segment_order": 1, "segment_id": "o1", "start_time": 10.0, "end_time": 12.2, "orig_duration": 2.2, "raw_duration": 4.5, "audio_path": wav1},
+        {"segment_order": 2, "segment_id": "o2", "start_time": 12.3, "end_time": 14.5, "orig_duration": 2.2, "raw_duration": 4.5, "audio_path": wav2},
+        {"segment_order": 3, "segment_id": "o3", "start_time": 14.6, "end_time": 16.5, "orig_duration": 1.9, "raw_duration": 4.0, "audio_path": wav3},
+    ]
+
+    scheduler = TimelineScheduler(max_tempo=1.25, conflict_max_tempo=6.0)
+    groups = scheduler.schedule_timeline(items, target_duration=31.5)
+    assert len(groups) == 1
+    pieces = groups[0].pieces
+
+    # Dubbed voice must finish within 0.55s of original voice end (16.5s), leaving 17.1s..31.5s voice-free
+    assert pieces[-1].scheduled_end <= 17.05
+    assert all(p.overflow_seconds == 0.0 for p in pieces)
+
+    # Verify every rendered piece is intact and non-silent
+    guard = SpeechGuardService()
+    for p in pieces:
+        assert p.processed_audio_path is not None
+        insp = guard.inspect_speech_audio(Path(p.processed_audio_path), "សួស្តី")
+        assert insp.is_decodable is True
+        assert insp.is_silent is False
+        assert insp.duration_seconds > 0.5
+
+
+def test_middle_group_does_not_spill_into_long_music_interlude(tmp_path: Path):
+    """A speech group before a long musical interlude must not drift deep into the voice-free section."""
+    wav1 = _make_wav(tmp_path / "mid1.wav", 4.5, 440)
+    wav2 = _make_wav(tmp_path / "mid2.wav", 4.5, 520)
+    wav3 = _make_wav(tmp_path / "mid3.wav", 1.5, 600)
+
+    # Group 0 ends at 10.0s, followed by a 15.0s silent/music interlude before Group 1 at 25.0s
+    items = [
+        {"segment_order": 1, "segment_id": "m1", "start_time": 5.0, "end_time": 7.4, "orig_duration": 2.4, "raw_duration": 4.5, "audio_path": wav1},
+        {"segment_order": 2, "segment_id": "m2", "start_time": 7.5, "end_time": 10.0, "orig_duration": 2.5, "raw_duration": 4.5, "audio_path": wav2},
+        {"segment_order": 3, "segment_id": "m3", "start_time": 25.0, "end_time": 27.0, "orig_duration": 2.0, "raw_duration": 1.5, "audio_path": wav3},
+    ]
+
+    scheduler = TimelineScheduler(max_tempo=1.25, conflict_max_tempo=6.0)
+    groups = scheduler.schedule_timeline(items, target_duration=30.0)
+    assert len(groups) == 2
+
+    # Group 0 must finish near 10.0s (<= 10.55s) rather than spilling into the 10s..25s interlude
+    assert groups[0].pieces[-1].scheduled_end <= 10.55
+    assert groups[1].pieces[0].applied_tempo == 1.0
+    assert groups[1].pieces[0].scheduled_start == pytest.approx(25.0, abs=0.05)
+
+
+def test_water_filling_smooths_peak_tempo_across_overflowing_group(tmp_path: Path):
+    """Overflowing segments share speed reduction smoothly instead of spiking one segment past 2.0x."""
+    wav1 = _make_wav(tmp_path / "wf1.wav", 4.2, 440)
+    wav2 = _make_wav(tmp_path / "wf2.wav", 4.2, 520)
+    wav3 = _make_wav(tmp_path / "wf3.wav", 4.0, 600)
+
+    # 3 consecutive segments over 7.5s -> 15.0s (7.5s original span + 0.5s lead + 0.5s trail = ~8.3s budget)
+    # Segment 3 alone has a tight 1.9s slot (raw 4.0s -> 2.1x if isolated),
+    # while total trimmed 12.4s fits smoothly around ~1.5x when water-filled across the overflowing chain.
+    items = [
+        {"segment_order": 1, "segment_id": "w1", "start_time": 7.5, "end_time": 10.3, "orig_duration": 2.8, "raw_duration": 4.2, "audio_path": wav1},
+        {"segment_order": 2, "segment_id": "w2", "start_time": 10.4, "end_time": 13.0, "orig_duration": 2.6, "raw_duration": 4.2, "audio_path": wav2},
+        {"segment_order": 3, "segment_id": "w3", "start_time": 13.1, "end_time": 15.0, "orig_duration": 1.9, "raw_duration": 4.0, "audio_path": wav3},
+    ]
+
+    scheduler = TimelineScheduler(max_tempo=1.25, conflict_max_tempo=6.0)
+    groups = scheduler.schedule_timeline(items, target_duration=25.0)
+    assert len(groups) == 1
+    pieces = groups[0].pieces
+
+    assert pieces[-1].scheduled_end <= 15.55
+    assert all(p.overflow_seconds == 0.0 for p in pieces)
+    # Peak tempo stays smooth (< 1.75x) instead of spiking segment 3 past 2.0x
+    assert max(p.applied_tempo for p in pieces) < 1.75
+    assert max(p.applied_tempo for p in pieces) - min(p.applied_tempo for p in pieces) <= 0.30
