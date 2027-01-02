@@ -374,13 +374,38 @@ def test_real_edge_tts_synthesis(tmp_path: Path):
     assert dur_sreymom > 0.5
 
 
-def test_edge_tts_dubbing_pipeline_compatibility(tmp_path: Path):
+def test_edge_tts_dubbing_pipeline_compatibility(tmp_path: Path, monkeypatch):
     """Verify Edge TTS generated MP3 audio works smoothly with AudioSynchronizationService."""
+    import subprocess
+    from app.services.tts.base import TTSAudioResult
+
     provider = EdgeTTSProvider()
     proc = FFmpegVideoProcessor()
     synchronizer = AudioSynchronizationService(video_processor=proc)
 
-    # Generate real Edge TTS audio segment
+    def _fake_edge_mp3(self, text: str, output_path: Path, language: str = "km", voice: str = None, **kwargs):
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1.4",
+                "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k",
+                str(out),
+            ],
+            check=True,
+        )
+        return TTSAudioResult(
+            audio_path=out,
+            duration_seconds=1.4,
+            provider_name="edge",
+            voice=voice or "km-KH-PisethNeural",
+            language=language,
+        )
+
+    monkeypatch.setattr(EdgeTTSProvider, "synthesize", _fake_edge_mp3)
+
+    # Generate Edge-format 24kHz mono MP3 audio segment
     sample_text = "សួស្តី KhmerDub AI"
     seg_mp3 = tmp_path / "edge_segment.mp3"
     result = provider.synthesize(

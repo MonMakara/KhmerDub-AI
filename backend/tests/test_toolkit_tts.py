@@ -5,6 +5,9 @@ narration assembly with configurable pause duration, segment regeneration, expor
 and cascade deletion.
 """
 
+import subprocess
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -14,11 +17,43 @@ from app.core.storage import (
     get_toolkit_task_dir,
     get_toolkit_task_output_dir,
 )
-from app.database.session import SessionLocal
+from app.database.session import SessionLocal, init_db
 from app.main import app
 from app.models.toolkit import ToolkitTTSSegment
+from app.services.tts.base import TTSAudioResult
+from app.services.tts.edge import EdgeTTSProvider
 
+init_db()
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def mock_edge_tts_synthesis(monkeypatch):
+    """Synthesize deterministic real MP3 audio offline so CI never depends on live Bing Edge TTS."""
+
+    def _fake_synthesize(self, text: str, output_path: Path, language: str = "km", voice: str = None, **kwargs):
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # Scale duration with text length so regeneration with expanded text alters total duration
+        dur = max(0.8, min(5.0, round(len(text.strip()) * 0.08, 2)))
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", f"sine=frequency=440:duration={dur}",
+                "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k",
+                str(out),
+            ],
+            check=True,
+        )
+        return TTSAudioResult(
+            audio_path=out,
+            duration_seconds=dur,
+            provider_name="edge",
+            voice=voice or "km-KH-PisethNeural",
+            language=language,
+        )
+
+    monkeypatch.setattr(EdgeTTSProvider, "synthesize", _fake_synthesize)
 
 
 @pytest.fixture

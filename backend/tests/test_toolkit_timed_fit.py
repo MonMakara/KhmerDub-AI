@@ -360,8 +360,37 @@ def test_raw_tts_cache_mechanism(tmp_path):
     assert found_cache.resolve() == saved_cache.resolve()
 
 
-def test_edge_tts_piseth_and_sreymom_compatibility(tmp_path):
+def test_edge_tts_piseth_and_sreymom_compatibility(tmp_path, monkeypatch):
     """Test 4a: Edge TTS Piseth and Sreymom neural voices compatibility."""
+    from app.services.tts.base import TTSAudioResult
+    from app.services.tts.edge import EdgeTTSProvider
+
+    seen_voices = []
+
+    def _fake_edge_synthesize(self, text: str, output_path: Path, language: str = "km", voice: str = None, **kwargs):
+        seen_voices.append(voice)
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        freq = 440 if voice == "km-KH-PisethNeural" else 580
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=1.9",
+                "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k",
+                str(out),
+            ],
+            check=True,
+        )
+        return TTSAudioResult(
+            audio_path=out,
+            duration_seconds=1.9,
+            provider_name="edge",
+            voice=voice or "km-KH-PisethNeural",
+            language=language,
+        )
+
+    monkeypatch.setattr(EdgeTTSProvider, "synthesize", _fake_edge_synthesize)
+
     out_piseth = tmp_path / "piseth_fitted.wav"
     res_piseth = fit_segment_audio(
         segment_id="piseth-1",
@@ -397,6 +426,7 @@ def test_edge_tts_piseth_and_sreymom_compatibility(tmp_path):
     assert abs(res_sreymom.final_duration_sec - 2.2) <= 0.08
     assert res_sreymom.status in ("fit", "padded", "slowed", "sped_up")
     assert out_sreymom.exists()
+    assert set(seen_voices) == {"km-KH-PisethNeural", "km-KH-SreymomNeural"}
 
 
 def test_voxcpm_provider_compatibility(tmp_path):
