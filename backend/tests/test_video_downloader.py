@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.project import Project
 from app.models.toolkit import ToolkitTask
 from app.services.downloader.engine import (
@@ -256,7 +257,7 @@ def test_api_downloader_start_without_rights_checkbox(mock_exec, mock_inspect, c
 def test_downloader_avoids_duplicate_downloads(client: TestClient, db_session: Session):
     """Verify that requesting an already downloaded URL and format reuses the existing task."""
     task_id = "duplicate-test-task"
-    task_dir = Path("/app/data/toolkit") / task_id / "output"
+    task_dir = settings.DATA_DIR / "toolkit" / task_id / "output"
     task_dir.mkdir(parents=True, exist_ok=True)
     out_file = task_dir / "downloaded_video.mp4"
     out_file.write_bytes(b"reusable content")
@@ -306,7 +307,7 @@ def test_api_downloader_start_and_complete_video(mock_exec, mock_inspect, client
 
     def fake_job(task_id, url, output_type, quality, audio_format, progress_callback):
         # Create a small dummy file to represent completed download
-        task_dir = Path("/app/data/toolkit") / task_id / "output"
+        task_dir = settings.DATA_DIR / "toolkit" / task_id / "output"
         task_dir.mkdir(parents=True, exist_ok=True)
         out_file = task_dir / f"downloaded_video_{task_id}.mp4"
         out_file.write_bytes(b"dummy mp4 content")
@@ -380,7 +381,7 @@ def test_downloader_size_limit_rejection():
 def test_api_downloader_import_to_dubbing(mock_extract, mock_probe, client: TestClient, db_session: Session):
     """Test importing a completed downloaded video into a Video Dubbing project."""
     # Create dummy output file
-    tmp_dir = Path("/app/data/toolkit/import-test-task/output")
+    tmp_dir = settings.DATA_DIR / "toolkit" / "import-test-task" / "output"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     dummy_video = tmp_dir / "downloaded_video_import-test-task.mp4"
     dummy_video.write_bytes(b"dummy mp4 data for dubbing")
@@ -440,7 +441,7 @@ def test_api_downloader_import_to_dubbing(mock_extract, mock_probe, client: Test
 def test_api_downloader_handoff_to_toolkit(client: TestClient, db_session: Session):
     """Test transferring downloaded media into video_to_audio and video_to_transcript studios."""
     # Create dummy output file
-    tmp_dir = Path("/app/data/toolkit/handoff-test-task/output")
+    tmp_dir = settings.DATA_DIR / "toolkit" / "handoff-test-task" / "output"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     dummy_video = tmp_dir / "downloaded_video_handoff-test-task.mp4"
     dummy_video.write_bytes(b"dummy mp4 data for handoff")
@@ -483,13 +484,13 @@ def test_api_downloader_handoff_to_toolkit(client: TestClient, db_session: Sessi
 
     # Clean up dummy file
     shutil.rmtree(tmp_dir.parent, ignore_errors=True)
-    shutil.rmtree(Path(f"/app/data/toolkit/{v2a_task['id']}"), ignore_errors=True)
-    shutil.rmtree(Path(f"/app/data/toolkit/{v2t_task['id']}"), ignore_errors=True)
+    shutil.rmtree(settings.DATA_DIR / "toolkit" / v2a_task["id"], ignore_errors=True)
+    shutil.rmtree(settings.DATA_DIR / "toolkit" / v2t_task["id"], ignore_errors=True)
 
 
 def test_api_downloader_stream_and_download(client: TestClient, db_session: Session):
     """Test streaming and downloading the finished media via standard toolkit routes."""
-    tmp_dir = Path("/app/data/toolkit/stream-test-task/output")
+    tmp_dir = settings.DATA_DIR / "toolkit" / "stream-test-task" / "output"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     dummy_video = tmp_dir / "downloaded_video_stream-test-task.mp4"
     dummy_video.write_bytes(b"dummy mp4 binary stream")
@@ -532,7 +533,7 @@ def test_real_transcode_video_and_audio_outputs():
     from app.services.downloader.engine import _transcode_and_normalize
     from app.services.video.ffmpeg import FFmpegVideoProcessor
 
-    temp_dir = Path("/app/data/temp/test_transcode_suite")
+    temp_dir = settings.TEMP_DIR / "test_transcode_suite"
     temp_dir.mkdir(parents=True, exist_ok=True)
     raw_synthetic_mp4 = temp_dir / "raw_synthetic.mp4"
     out_dir = temp_dir / "output"
@@ -706,7 +707,7 @@ def test_stream_copy_vs_transcode_detection():
     import time
     from app.services.downloader.engine import _transcode_and_normalize
 
-    temp_dir = Path("/app/data/temp/test_stream_copy_suite")
+    temp_dir = settings.TEMP_DIR / "test_stream_copy_suite"
     temp_dir.mkdir(parents=True, exist_ok=True)
     out_dir = temp_dir / "output"
     out_dir.mkdir(parents=True, exist_ok=True)

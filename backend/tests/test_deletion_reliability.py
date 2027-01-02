@@ -308,6 +308,12 @@ def test_shared_resources_and_unrelated_projects_preserved(client: TestClient, d
     dummy_secret = secrets_dir / "dummy_keep.enc"
     dummy_secret.write_text("KEEP_THIS_SECRET")
 
+    db_file = settings.DATA_DIR / "khmerdub.db"
+    created_dummy_db = False
+    if not db_file.exists():
+        db_file.write_bytes(b"SQLITE_SENTINEL")
+        created_dummy_db = True
+
     try:
         # Delete Project 1
         del_res = client.delete(f"/api/projects/{p1_id}")
@@ -327,10 +333,11 @@ def test_shared_resources_and_unrelated_projects_preserved(client: TestClient, d
         assert dummy_secret.read_text() == "KEEP_THIS_SECRET"
 
         # Database file exists and is intact
-        db_file = settings.DATA_DIR / "khmerdub.db"
         assert db_file.exists()
 
     finally:
         client.delete(f"/api/projects/{p2_id}")
         if dummy_secret.exists():
             dummy_secret.unlink()
+        if created_dummy_db and db_file.exists():
+            db_file.unlink()
