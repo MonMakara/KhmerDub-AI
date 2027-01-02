@@ -30,8 +30,11 @@ def get_separation_python() -> Path:
         settings.MODEL_CACHE_DIR / "audio-cleaning-env" / "bin" / "python",
     ]
     for p in candidates:
-        if p.is_file():
-            return p
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
     return candidates[0]
 
 
@@ -41,7 +44,10 @@ def separation_repo() -> Path:
 
 def capabilities() -> dict:
     sep_py = get_separation_python()
-    music = sep_py.is_file() and (separation_repo() / "955717e8-8726e21a.th").is_file()
+    try:
+        music = sep_py.is_file() and (separation_repo() / "955717e8-8726e21a.th").is_file()
+    except OSError:
+        music = False
     return {
         "noise_available": bool(shutil.which("ffmpeg")),
         "music_available": music,

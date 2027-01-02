@@ -91,8 +91,9 @@ jobs:
           UPLOADS_DIR: ${{ github.workspace }}/data/uploads
           OUTPUTS_DIR: ${{ github.workspace }}/data/outputs
           TEMP_DIR: ${{ github.workspace }}/data/temp
+          MODEL_CACHE_DIR: ${{ github.workspace }}/data/model_cache
           FONTS_DIR: ${{ github.workspace }}/fonts
           DATABASE_URL: sqlite:///${{ github.workspace }}/data/khmerdub_ci.db
         run: |
-          mkdir -p "${DATA_DIR}/uploads" "${DATA_DIR}/outputs" "${DATA_DIR}/temp" "${DATA_DIR}/projects" "${DATA_DIR}/toolkit" "${DATA_DIR}/voice_profiles"
+          mkdir -p "${DATA_DIR}/uploads" "${DATA_DIR}/outputs" "${DATA_DIR}/temp" "${DATA_DIR}/projects" "${DATA_DIR}/toolkit" "${DATA_DIR}/voice_profiles" "${DATA_DIR}/model_cache"
           pytest -v -k "not test_real_edge_tts_synthesis and not test_edge_tts_native_rate_synthesis and not test_real_gtts_synthesis_integration and not test_real_whisper_model_inference_execution"

@@ -8,15 +8,23 @@ from app.schemas.health import HealthResponse
 router = APIRouter(tags=["Health"])
 
 
+def _safe_is_file(path: Path) -> bool:
+    """Return True if path is a regular file, treating permission/OS errors as False."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 @router.get("/health", response_model=HealthResponse)
 def get_health() -> HealthResponse:
     """Check backend service health and system readiness."""
     ffmpeg_available = shutil.which("ffmpeg") is not None
     storage_ready = settings.DATA_DIR.exists()
     voxcpm_dir = settings.DATA_DIR / "model_cache" / "voxcpm2"
-    voxcpm_model_cached = (voxcpm_dir / "model.safetensors").is_file() and (voxcpm_dir / "audiovae.pth").is_file()
-    audio_cleaning_env_ready = Path("/opt/audio-cleaning-env/bin/python").is_file()
-    demucs_model_cached = (settings.MODEL_CACHE_DIR / "audio_cleaning" / "955717e8-8726e21a.th").is_file()
+    voxcpm_model_cached = _safe_is_file(voxcpm_dir / "model.safetensors") and _safe_is_file(voxcpm_dir / "audiovae.pth")
+    audio_cleaning_env_ready = _safe_is_file(Path("/opt/audio-cleaning-env/bin/python"))
+    demucs_model_cached = _safe_is_file(settings.MODEL_CACHE_DIR / "audio_cleaning" / "955717e8-8726e21a.th")
 
     return HealthResponse(
         status="ok",

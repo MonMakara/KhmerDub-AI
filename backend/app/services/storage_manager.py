@@ -116,12 +116,12 @@ def get_storage_usage(db: Optional[Session] = None) -> StorageUsageResponse:
     model_cache_dir = settings.DATA_DIR / "model_cache"
     model_cache_size = get_dir_size(model_cache_dir)
     # Also check if external MODEL_CACHE_DIR has separate weights
-    if settings.MODEL_CACHE_DIR.exists() and settings.MODEL_CACHE_DIR != model_cache_dir:
-        try:
+    try:
+        if settings.MODEL_CACHE_DIR.exists() and settings.MODEL_CACHE_DIR != model_cache_dir:
             if not settings.MODEL_CACHE_DIR.is_relative_to(settings.DATA_DIR):
                 model_cache_size += get_dir_size(settings.MODEL_CACHE_DIR)
-        except AttributeError:
-            pass
+    except (AttributeError, OSError):
+        pass
 
     categories["model_cache"] = StorageCategoryInfo(
         category="model_cache",
